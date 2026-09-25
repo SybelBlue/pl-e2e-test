@@ -1,0 +1,18 @@
+services:
+  runner:
+    build:
+      context: .
+    cap_drop:
+      - ALL
+    container_name: pl-e2e-test-runner-instance
+    environment:
+      RUNNER_LABELS: pl-e2e-test
+      RUNNER_NAME: ${RUNNER_NAME:-pl-e2e-test-runner}
+      RUNNER_TOKEN: ${RUNNER_TOKEN:-}
+      RUNNER_URL: https://github.com/${RUNNER_REPOSITORY:-PrairieLearn/pl-e2e-test}
+    image: pl-e2e-test-runner-instance
+    init: true
+    platform: linux/arm64
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true

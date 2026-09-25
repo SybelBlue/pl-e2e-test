@@ -1,0 +1,157 @@
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pytest
+
+from prairielearn_e2e import fuzz
+
+
+def test_seed_count_validation() -> None:
+    assert fuzz.positive_integer("1") == 1
+    with pytest.raises(argparse.ArgumentTypeError, match="at least 1"):
+        fuzz.positive_integer("0")
+    with pytest.raises(argparse.ArgumentTypeError, match="must not exceed"):
+        fuzz.positive_integer(str(2**32 + 1))
+
+
+def test_finds_changed_question_directories(tmp_path: Path) -> None:
+    first = tmp_path / "questions" / "chapter" / "first"
+    first.mkdir(parents=True)
+    (first / "info.json").write_text("{}", encoding="utf-8")
+    spaced = tmp_path / "questions" / "chapter" / "with space "
+    spaced.mkdir()
+    (spaced / "info.json").write_text("{}", encoding="utf-8")
+
+    question_paths = fuzz.question_paths_from_changed_files(
+        [
+            Path("questions/chapter/first/server.py"),
+            Path("questions/chapter/first/assets/image.svg"),
+            Path("questions/chapter/removed/question.html"),
+            Path("questions/chapter/with space /question.html"),
+        ],
+        tmp_path,
+    )
+
+    assert question_paths == [
+        Path("questions/chapter/first"),
+        Path("questions/chapter/with space "),
+    ]
+
+
+def test_ignored_files_do_not_expand_question_selection(tmp_path: Path) -> None:
+    question = tmp_path / "questions" / "chapter" / "first"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+
+    assert fuzz.question_paths_from_changed_files(
+        [Path("README.md"), Path("questions/chapter/first/server.py")],
+        tmp_path,
+        ["README.md"],
+    ) == [Path("questions/chapter/first")]
+
+
+def test_shared_file_selects_every_question(tmp_path: Path) -> None:
+    assert fuzz.question_paths_from_changed_files(
+        [Path("serverFilesCourse/utils.py")], tmp_path
+    ) == [Path("questions")]
+
+
+def test_root_anchored_gitignore_pattern() -> None:
+    assert fuzz.e2e_diff_ignored_files(
+        [Path("README.md"), Path("docs/README.md")], ["/README.md"]
+    ) == {Path("README.md")}
+
+
+def test_missing_default_ignore_file_is_empty(tmp_path: Path) -> None:
+    assert (
+        fuzz.load_e2e_diff_ignore(
+            tmp_path / ".question-e2e.diffignore", missing_ok=True
+        )
+        == []
+    )
+
+
+def test_main_forwards_selected_questions_and_seed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    question = tmp_path / "questions" / "chapter" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [
+            Path("questions/chapter/example/server.py")
+        ],
+    )
+    calls: list[tuple[list[str], Path]] = []
+
+    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+        calls.append((arguments, course_root))
+        return 0
+
+    monkeypatch.setattr(fuzz, "run_tests", fake_run)
+
+    result = fuzz.main(
+        [
+            "--course-root",
+            str(tmp_path),
+            "--prairielearn-path",
+            "/tmp/prairielearn",
+            "--seed-count",
+            "3",
+            "--fuzz-seed",
+            "12345",
+            "-q",
+        ]
+    )
+
+    assert result == 0
+    assert calls == [
+        (
+            [
+                "--prairielearn-path",
+                "/tmp/prairielearn",
+                "--seed-count",
+                "3",
+                "--fuzz-seed",
+                "12345",
+                "--question-path",
+                "questions/chapter/example",
+                "-q",
+            ],
+            tmp_path,
+        )
+    ]
+    assert "E2E fuzz seed: 12345" in capsys.readouterr().out
+
+
+def test_empty_diff_does_not_generate_a_seed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+    monkeypatch.setattr(
+        fuzz.secrets,
+        "randbits",
+        lambda bits: pytest.fail("empty diff must not generate a fuzz seed"),
+    )
+
+    result = fuzz.main(
+        [
+            "--course-root",
+            str(tmp_path),
+            "--prairielearn-path",
+            "/tmp/prairielearn",
+        ]
+    )
+
+    assert result == 0
+    assert "skipping end-to-end fuzz tests" in capsys.readouterr().out
