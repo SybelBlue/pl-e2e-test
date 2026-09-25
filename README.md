@@ -10,6 +10,7 @@ The package installs the reusable `prairielearn_e2e` Python API and these comman
 - `pl-e2e-test` runs the installed lifecycle pytest suite.
 - `pl-e2e-test-diff` fuzzes questions selected from a Git diff.
 - `pl-e2e-add-regression-seed` records a failing concrete variant seed.
+- `pl-e2e-merge-reports` merges parallel shard results into terminal and JUnit reports.
 
 ## Requirements and installation
 
@@ -67,6 +68,86 @@ uv run pl-e2e-test \
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
 zero. Question metadata with `singleVariant: true` always uses seed zero.
+
+### CI sharding
+
+Use `--shard INDEX/COUNT` to divide the selected question variants between parallel
+jobs. The index is one-based. All selected lifecycle checks for one question and seed
+stay together, and variants are assigned round-robin so shard sizes differ by at most
+one. Pytest filters such as `-m` and `-k` are applied before sharding.
+
+Add `--shard-report PATH` to write a mergeable result blob. Every shard must use the
+same checkout and arguments. Sharded fuzz runs must also use one explicit shared
+`--fuzz-seed`; automatic random fuzz seeds are rejected. After downloading all blobs,
+merge them into a combined terminal summary and JUnit report:
+
+```sh
+uv run pl-e2e-merge-reports e2e-reports \
+  --junitxml pl-e2e-results.xml
+```
+
+The merger rejects missing or duplicate shards, mismatched test collections, mixed
+fuzz seeds, corrupt reports, and tests left unexecuted by interruption or `-x`.
+It exits unsuccessfully when the aggregate suite failed or was incomplete.
+
+For example, a course can use this GitHub Actions matrix:
+
+```yaml
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v9
+        with:
+          enable-cache: true
+      - run: uv python install && uv sync --locked
+      - name: Run shard
+        run: |
+          uv run pl-e2e-test \
+            --question-path questions \
+            --seed-count 10 \
+            --fuzz-seed "${{ github.run_id }}" \
+            --shard "${{ matrix.shard }}/4" \
+            --shard-report "e2e-reports/shard-${{ matrix.shard }}.pl-e2e-report.json"
+      - name: Upload shard report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report-${{ matrix.shard }}
+          path: e2e-reports/
+          if-no-files-found: error
+          retention-days: 1
+
+  e2e-report:
+    if: ${{ !cancelled() }}
+    needs: e2e
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v9
+      - run: uv python install && uv sync --locked
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: e2e-report-*
+          path: e2e-reports
+          merge-multiple: true
+      - name: Merge reports
+        run: |
+          uv run pl-e2e-merge-reports e2e-reports \
+            --junitxml pl-e2e-results.xml
+      - name: Upload merged JUnit report
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: pl-e2e-results
+          path: pl-e2e-results.xml
+          if-no-files-found: warn
+```
 
 The course must provide `.prairielearn/schemas/infoQuestion.json`. The harness checks
 question metadata against that schema and uses the exact PrairieLearn revision
@@ -130,6 +211,9 @@ arguments are forwarded to pytest.
 
 In pull-request CI, fetch the base commit before running the command and pass the
 appropriate base and head SHAs. Set `--fuzz-seed` to replay a reported run.
+`pl-e2e-test-diff` accepts the same `--shard` and `--shard-report` options. If a diff
+selects no questions, it writes a successful empty shard report so the merge job can
+still verify that every matrix job completed.
 
 ## Python API
 

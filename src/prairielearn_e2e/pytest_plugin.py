@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import secrets
 import shlex
+import sys
+import warnings
+from collections.abc import Hashable
 from pathlib import Path
 from typing import Any, cast
 
@@ -12,6 +15,12 @@ import pytest
 from .backend import PrairieLearnBackend
 from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
+from .reporting import ShardReportRecorder, serialize_pytest_report
+from .sharding import Shard, parse_shard, selected_group_keys
+
+_REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
+_EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
+_active_recorder: ShardReportRecorder | None = None
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -60,6 +69,17 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         metavar="COMMAND",
         help="command shown in fuzz-seed replay instructions",
     )
+    group.addoption(
+        "--shard",
+        type=parse_shard,
+        metavar="INDEX/COUNT",
+        help="run one one-based shard of the selected question variants",
+    )
+    group.addoption(
+        "--shard-report",
+        metavar="PATH",
+        help="write a mergeable JSON result blob for this shard",
+    )
 
 
 def _course_root(config: pytest.Config) -> Path:
@@ -68,6 +88,8 @@ def _course_root(config: pytest.Config) -> Path:
 
 
 def pytest_configure(config: pytest.Config) -> None:
+    global _active_recorder
+
     for marker, description in (
         ("generate", "question generate-phase lifecycle checks"),
         ("prepare", "question prepare-phase lifecycle checks"),
@@ -78,8 +100,30 @@ def pytest_configure(config: pytest.Config) -> None:
 
     fuzz_seeds = cast(bool, config.getoption("fuzz_seeds"))
     fuzz_seed = cast(int | None, config.getoption("fuzz_seed"))
+    shard = cast(Shard | None, config.getoption("shard"))
+    shard_report = cast(str | None, config.getoption("shard_report"))
+    if shard_report is not None and shard is None:
+        raise pytest.UsageError("--shard-report requires --shard")
+    if shard is not None and fuzz_seeds and fuzz_seed is None:
+        raise pytest.UsageError(
+            "sharded fuzz runs require an explicit shared --fuzz-seed"
+        )
     if fuzz_seeds and fuzz_seed is None:
         config.option.fuzz_seed = secrets.randbits(64)
+        fuzz_seed = cast(int, config.option.fuzz_seed)
+    if shard_report is not None:
+        report_path = Path(shard_report)
+        try:
+            report_path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise pytest.UsageError(
+                f"unable to replace shard report {report_path}: {exc}"
+            ) from exc
+        recorder = ShardReportRecorder(
+            path=report_path, shard=cast(Shard, shard), fuzz_seed=fuzz_seed
+        )
+        config.stash[_REPORTER_KEY] = recorder
+        _active_recorder = recorder
 
 
 def pytest_report_header(config: pytest.Config) -> str | None:
@@ -88,29 +132,36 @@ def pytest_report_header(config: pytest.Config) -> str | None:
     fuzz_seed = cast(int | None, config.getoption("fuzz_seed"))
     replay_command = cast(str, config.getoption("seed_replay_command"))
     prairielearn_path = cast(str | None, config.getoption("prairielearn_path"))
-    if not paths:
+    shard = cast(Shard | None, config.getoption("shard"))
+    if not paths and shard is None:
         return None
 
-    seed_count = cast(int, config.getoption("seed_count"))
-    try:
-        seeds = variant_seeds({}, seed_count, fuzz_seed)
-    except ValueError:
-        return None
-    seed_list = f"E2E variant seeds: {', '.join(str(seed) for seed in seeds)}"
-    if fuzz_seed is None:
-        return seed_list
-    if not fuzz_seeds:
-        return None
-    replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
-    if prairielearn_path is not None:
-        replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
-    return "\n".join(
-        (
-            f"E2E fuzz seed: {fuzz_seed}",
-            seed_list,
-            f"Replay with: {replay}",
-        )
-    )
+    lines: list[str] = []
+    if shard is not None:
+        lines.append(f"E2E shard: {shard}")
+    if paths:
+        seed_count = cast(int, config.getoption("seed_count"))
+        try:
+            seeds = variant_seeds({}, seed_count, fuzz_seed)
+        except ValueError:
+            return "\n".join(lines) or None
+        seed_list = f"E2E variant seeds: {', '.join(str(seed) for seed in seeds)}"
+        if fuzz_seed is None:
+            lines.append(seed_list)
+        elif fuzz_seeds:
+            replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
+            if prairielearn_path is not None:
+                replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
+            if shard is not None:
+                replay += f" --shard {shard}"
+            lines.extend(
+                (
+                    f"E2E fuzz seed: {fuzz_seed}",
+                    seed_list,
+                    f"Replay with: {replay}",
+                )
+            )
+    return "\n".join(lines) or None
 
 
 def _cases(config: pytest.Config) -> list[tuple[QuestionCase | None, int]]:
@@ -157,6 +208,119 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         for question, seed in cases
     ]
     metafunc.parametrize("question_variant", cases, ids=ids)
+
+
+def _shard_group(item: pytest.Item) -> Hashable:
+    callspec = getattr(item, "callspec", None)
+    if callspec is None:
+        return ("item", item.nodeid)
+    question_variant = callspec.params.get("question_variant")
+    if not (
+        isinstance(question_variant, tuple)
+        and len(question_variant) == 2
+        and isinstance(question_variant[1], int)
+    ):
+        return ("item", item.nodeid)
+    question, seed = question_variant
+    qid = None if question is None else question.qid
+    return ("question-variant", qid, seed)
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_collection_modifyitems(
+    config: pytest.Config, items: list[pytest.Item]
+) -> None:
+    shard = cast(Shard | None, config.getoption("shard"))
+    if shard is None:
+        return
+
+    full_items = list(items)
+    keys = [_shard_group(item) for item in full_items]
+    selected_keys = selected_group_keys(keys, shard)
+    selected = [
+        item for item, key in zip(full_items, keys, strict=True) if key in selected_keys
+    ]
+    deselected = [item for item in full_items if item not in selected]
+    items[:] = selected
+    if deselected:
+        config.hook.pytest_deselected(items=deselected)
+    config.stash[_EMPTY_SHARD_KEY] = bool(full_items) and not selected
+
+    recorder = config.stash.get(_REPORTER_KEY, None)
+    if recorder is not None:
+        recorder.set_collection(
+            [item.nodeid for item in full_items], [item.nodeid for item in selected]
+        )
+
+
+def pytest_runtest_logreport(report: pytest.TestReport) -> None:
+    if _active_recorder is not None:
+        _active_recorder.reports.append(serialize_pytest_report(report))
+
+
+def pytest_collectreport(report: pytest.CollectReport) -> None:
+    if _active_recorder is not None and report.failed:
+        _active_recorder.collection_errors.append(serialize_pytest_report(report))
+
+
+def pytest_warning_recorded(
+    warning_message: warnings.WarningMessage,
+    when: str,
+    nodeid: str,
+    location: tuple[str, int, str] | None,
+) -> None:
+    if _active_recorder is not None:
+        message = warning_message.message
+        _active_recorder.warnings.append(
+            {
+                "message": str(message),
+                "category": type(message).__name__,
+                "when": when,
+                "nodeid": nodeid,
+                "location": list(location) if location is not None else None,
+            }
+        )
+
+
+def pytest_internalerror(excrepr: object, excinfo: object) -> None:
+    del excinfo
+    if _active_recorder is not None:
+        _active_recorder.internal_errors.append(str(excrepr))
+
+
+def pytest_keyboard_interrupt(excinfo: object) -> None:
+    if _active_recorder is not None:
+        _active_recorder.interrupted.append(str(excinfo))
+
+
+@pytest.hookimpl(trylast=True)
+def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
+    if (
+        session.config.stash.get(_EMPTY_SHARD_KEY, False)
+        and exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+    ):
+        session.exitstatus = pytest.ExitCode.OK
+    recorder = session.config.stash.get(_REPORTER_KEY, None)
+    if recorder is None:
+        return
+    if not recorder.fingerprint:
+        recorder.set_collection((), ())
+    try:
+        recorder.write(int(session.exitstatus))
+    except OSError as exc:
+        session.exitstatus = pytest.ExitCode.INTERNAL_ERROR
+        print(
+            f"ERROR: unable to write shard report {recorder.path}: {exc}",
+            file=sys.stderr,
+        )
+
+
+def pytest_unconfigure(config: pytest.Config) -> None:
+    global _active_recorder
+
+    recorder = config.stash.get(_REPORTER_KEY, None)
+    if recorder is _active_recorder:
+        _active_recorder = None
 
 
 @pytest.fixture(scope="session")

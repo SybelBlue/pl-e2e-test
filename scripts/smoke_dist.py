@@ -59,11 +59,22 @@ def smoke(artifact: Path, version: str) -> None:
         try:
             importlib.invalidate_caches()
             module = importlib.import_module(IMPORT_NAME)
-            installed_version = importlib.metadata.version(PROJECT_NAME)
+            distribution = importlib.metadata.distribution(PROJECT_NAME)
+            installed_version = distribution.version
             if module.__version__ != version or installed_version != version:
                 raise RuntimeError(
                     f"{artifact}: expected version {version}, got "
                     f"{module.__version__}/{installed_version}"
+                )
+            console_scripts = {
+                entry_point.name: entry_point.value
+                for entry_point in distribution.entry_points
+                if entry_point.group == "console_scripts"
+            }
+            expected_merger = "prairielearn_e2e.reporting:main"
+            if console_scripts.get("pl-e2e-merge-reports") != expected_merger:
+                raise RuntimeError(
+                    f"{artifact}: missing pl-e2e-merge-reports console script"
                 )
         finally:
             sys.path.remove(os.fspath(target))

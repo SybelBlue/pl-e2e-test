@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import pytest
@@ -209,3 +210,97 @@ def test_empty_diff_does_not_generate_a_seed(
 
     assert result == 0
     assert "skipping end-to-end fuzz tests" in capsys.readouterr().out
+
+
+def test_sharded_diff_requires_an_explicit_shared_seed(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        fuzz.main(["--shard", "1/2"])
+
+    assert error.value.code == 2
+    assert "require an explicit shared --fuzz-seed" in capsys.readouterr().err
+
+
+def test_sharded_diff_forwards_shard_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("questions/example/server.py")],
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+        assert course_root == tmp_path
+        calls.append(arguments)
+        return 0
+
+    monkeypatch.setattr(fuzz, "run_tests", fake_run)
+    report = tmp_path / "one.pl-e2e-report.json"
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "12345",
+                "--shard",
+                "1/3",
+                "--shard-report",
+                str(report),
+            ]
+        )
+        == 0
+    )
+    assert calls == [
+        [
+            "--shard",
+            "1/3",
+            "--shard-report",
+            str(report),
+            "--seed-count",
+            "10",
+            "--fuzz-seed",
+            "12345",
+            "--question-path",
+            "questions/example",
+        ]
+    ]
+
+
+def test_empty_sharded_diff_writes_a_successful_report(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+    report = tmp_path / "empty.pl-e2e-report.json"
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "12345",
+                "--shard",
+                "2/3",
+                "--shard-report",
+                str(report),
+            ]
+        )
+        == 0
+    )
+
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    assert payload["exit_status"] == 0
+    assert payload["shard"] == {"index": 2, "count": 3}
+    assert payload["suite"]["full_nodeids"] == []

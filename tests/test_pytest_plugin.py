@@ -5,6 +5,7 @@ from typing import Any, cast
 import pytest
 
 from prairielearn_e2e import pytest_plugin
+from prairielearn_e2e.sharding import Shard
 
 
 class FakeConfig:
@@ -16,10 +17,16 @@ class FakeConfig:
             "seed_replay_command": "pl-e2e-test",
             "prairielearn_path": prairielearn_path,
             "seed_count": 1,
+            "shard": None,
+            "shard_report": None,
         }
+        self.stash: dict[object, object] = {}
 
     def getoption(self, name: str) -> Any:
         return self.options[name]
+
+    def addinivalue_line(self, name: str, line: str) -> None:
+        del name, line
 
 
 @pytest.mark.parametrize(
@@ -44,3 +51,34 @@ def test_replay_command_uses_selected_repository_source(
 
     assert header is not None
     assert expected_replay in header.splitlines()
+
+
+def test_report_header_includes_shard_and_exact_replay() -> None:
+    config = FakeConfig(None)
+    config.options["shard"] = Shard(2, 4)
+
+    header = pytest_plugin.pytest_report_header(cast(pytest.Config, config))
+
+    assert header is not None
+    assert "E2E shard: 2/4" in header.splitlines()
+    assert "Replay with: pl-e2e-test --fuzz-seed 12345 --shard 2/4" in header
+
+
+def test_shard_report_requires_sharding() -> None:
+    config = FakeConfig(None)
+    config.options["fuzz_seeds"] = False
+    config.options["fuzz_seed"] = None
+    config.options["shard_report"] = "report.json"
+
+    with pytest.raises(pytest.UsageError, match="--shard-report requires --shard"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_sharded_random_fuzzing_requires_shared_seed() -> None:
+    config = FakeConfig(None)
+    config.options["fuzz_seeds"] = True
+    config.options["fuzz_seed"] = None
+    config.options["shard"] = Shard(1, 2)
+
+    with pytest.raises(pytest.UsageError, match="explicit shared --fuzz-seed"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))

@@ -12,7 +12,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .discovery import variant_seeds
+from .reporting import write_empty_shard_report
 from .runner import run_tests
+from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
 DEFAULT_E2E_DIFF_IGNORE = Path(".question-e2e.diffignore")
@@ -196,7 +198,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         help="E2E change-detection ignore file (default: COURSE_ROOT/.question-e2e.diffignore)",
     )
+    parser.add_argument(
+        "--shard",
+        type=parse_shard,
+        metavar="INDEX/COUNT",
+        help="run one one-based shard of the selected question variants",
+    )
+    parser.add_argument(
+        "--shard-report",
+        type=Path,
+        metavar="PATH",
+        help="write a mergeable JSON result blob for this shard",
+    )
     args, pytest_args = parser.parse_known_args(argv)
+    shard: Shard | None = args.shard
+    if args.shard_report is not None and shard is None:
+        parser.error("--shard-report requires --shard")
+    if shard is not None and args.fuzz_seed is None:
+        parser.error("sharded fuzz runs require an explicit shared --fuzz-seed")
 
     try:
         repository_root = (
@@ -226,6 +245,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     if not question_paths:
         print("No non-ignored changed questions; skipping end-to-end fuzz tests.")
+        if args.shard_report is not None:
+            assert shard is not None
+            write_empty_shard_report(args.shard_report, shard, fuzz_seed=args.fuzz_seed)
         return 0
     if question_paths == [QUESTIONS_ROOT]:
         log_full_question_run(changed_files, ignored_patterns)
@@ -245,6 +267,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         test_arguments.extend(
             ("--prairielearn-path", os.fspath(args.prairielearn_path))
         )
+    if shard is not None:
+        replay_arguments.extend(("--shard", str(shard)))
+        test_arguments.extend(("--shard", str(shard)))
+    if args.shard_report is not None:
+        test_arguments.extend(("--shard-report", os.fspath(args.shard_report)))
     print(f"Replay with: {shlex.join(replay_arguments)}", flush=True)
 
     test_arguments.extend(
