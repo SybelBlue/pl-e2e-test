@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import io
+import subprocess
+import tarfile
+from pathlib import Path
+
+import pytest
+
+from prairielearn_e2e._git import _GitFetchError, _SubprocessGitBackend
+
+
+def git(repository: Path, *arguments: str) -> str:
+    return subprocess.run(
+        ["git", *arguments],
+        cwd=repository,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+def create_upstream(root: Path) -> tuple[Path, str]:
+    upstream = root / "upstream"
+    upstream.mkdir()
+    git(upstream, "init", "--quiet", "--initial-branch=main")
+    git(upstream, "config", "user.name", "PrairieLearn E2E Tests")
+    git(upstream, "config", "user.email", "e2e@example.invalid")
+    element = upstream / "apps/prairielearn/elements/pl-example"
+    element.mkdir(parents=True)
+    (element / "info.json").write_text('{"controller":"pl-example.py"}')
+    git(upstream, "add", ".")
+    git(upstream, "commit", "--quiet", "-m", "Add example element")
+    return upstream, git(upstream, "rev-parse", "HEAD")
+
+
+def test_subprocess_backend_manages_exact_revision(tmp_path: Path) -> None:
+    upstream, commit = create_upstream(tmp_path)
+    repository = tmp_path / "cache.git"
+    backend = _SubprocessGitBackend()
+
+    assert backend.is_repository(upstream)
+    assert not backend.is_bare_repository(upstream)
+    backend.initialize_bare(repository, str(upstream))
+    assert backend.is_repository(repository)
+    assert backend.is_bare_repository(repository)
+    assert backend.origin_url(repository) == str(upstream)
+    assert not backend.has_commit(repository, commit)
+
+    backend.fetch_commit(repository, commit)
+
+    assert backend.has_commit(repository, commit)
+    archive = backend.archive_elements(repository, commit)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
+        assert "elements/pl-example/info.json" in contents.getnames()
+
+
+def test_subprocess_backend_reports_missing_revision(tmp_path: Path) -> None:
+    upstream, _ = create_upstream(tmp_path)
+    repository = tmp_path / "cache.git"
+    backend = _SubprocessGitBackend()
+    backend.initialize_bare(repository, str(upstream))
+
+    with pytest.raises(_GitFetchError):
+        backend.fetch_commit(repository, "f" * 40)

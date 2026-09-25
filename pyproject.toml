@@ -22,6 +22,9 @@ dependencies = [
   "ruff>=0.16",
 ]
 
+[dependency-groups]
+dev = ["pyfakefs>=6.2"]
+
 [project.urls]
 Homepage = "https://github.com/PrairieLearn/pl-e2e-test"
 Issues = "https://github.com/PrairieLearn/pl-e2e-test/issues"

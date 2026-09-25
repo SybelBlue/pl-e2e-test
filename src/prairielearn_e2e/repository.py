@@ -5,10 +5,11 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import subprocess
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from importlib.metadata import distribution
 from pathlib import Path
@@ -17,11 +18,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from filelock import FileLock, Timeout
 from platformdirs import user_cache_path
 
+from ._git import _GitBackend, _GitError, _GitFetchError, _SubprocessGitBackend
 from .errors import HarnessError
 
 _CACHE_LOCK_TIMEOUT_SECONDS = 120
-_CACHE_REF_PREFIX = "refs/prairielearn-e2e/commits"
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
+_LockFactory = Callable[[Path, float], AbstractContextManager[object]]
 
 
 @dataclass(frozen=True)
@@ -100,106 +102,44 @@ def installed_prairielearn_source(course_root: Path) -> PrairieLearnSource:
     return source
 
 
-def prairielearn_cache_path(source: PrairieLearnSource) -> Path:
+def prairielearn_cache_path(
+    source: PrairieLearnSource, *, cache_root: Path | None = None
+) -> Path:
     """Return the private bare-repository path for *source*."""
 
     source_key = hashlib.sha256(source.url.encode()).hexdigest()
-    return (
-        user_cache_path("pl-e2e-test", appauthor=False)
-        / "prairielearn"
-        / f"{source_key}.git"
+    root = cache_root or (
+        user_cache_path("pl-e2e-test", appauthor=False) / "prairielearn"
     )
+    return root / f"{source_key}.git"
 
 
-def _run(
-    arguments: list[str],
-    *,
-    stdout: int | None = None,
-    operation: str,
-) -> subprocess.CompletedProcess[bytes]:
+def _file_lock(path: Path, timeout: float) -> AbstractContextManager[object]:
+    return FileLock(path, timeout=timeout)
+
+
+def _validate_managed_cache(
+    repository: Path, source: PrairieLearnSource, git: _GitBackend
+) -> None:
     try:
-        return subprocess.run(
-            arguments,
-            check=True,
-            stdout=stdout,
-            stderr=subprocess.PIPE,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = ""
-        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            detail = f": {exc.stderr.decode(errors='replace').strip()}"
-        raise HarnessError(f"{operation}{detail}") from exc
-
-
-def _run_git(
-    repository: Path,
-    *arguments: str,
-    stdout: int | None = None,
-    operation: str,
-) -> subprocess.CompletedProcess[bytes]:
-    return _run(
-        ["git", "-C", str(repository), *arguments],
-        stdout=stdout,
-        operation=operation,
-    )
-
-
-def _is_git_repository(repository: Path) -> bool:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "--git-dir"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except OSError as exc:
-        raise HarnessError(f"Unable to run Git: {exc}") from exc
-    return result.returncode == 0
-
-
-def _has_commit(repository: Path, commit: str) -> bool:
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repository), "cat-file", "-e", f"{commit}^{{commit}}"],
-            check=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-    except OSError as exc:
-        raise HarnessError(f"Unable to run Git: {exc}") from exc
-    return result.returncode == 0
-
-
-def _validate_managed_cache(repository: Path, source: PrairieLearnSource) -> None:
-    if not _is_git_repository(repository):
+        is_repository = git.is_repository(repository)
+        is_bare = is_repository and git.is_bare_repository(repository)
+        remote = git.origin_url(repository) if is_bare else None
+    except _GitError as exc:
+        raise HarnessError(
+            f"Unable to inspect managed PrairieLearn cache {repository}: {exc}"
+        ) from exc
+    if not is_repository:
         raise HarnessError(
             f"Managed PrairieLearn cache {repository} is not a Git repository; "
             "remove it and retry"
         )
-    bare = _run_git(
-        repository,
-        "rev-parse",
-        "--is-bare-repository",
-        stdout=subprocess.PIPE,
-        operation=f"Unable to inspect managed PrairieLearn cache {repository}",
-    ).stdout
-    if bare.strip() != b"true":
+    if not is_bare:
         raise HarnessError(
             f"Managed PrairieLearn cache {repository} is not a bare Git repository; "
             "remove it and retry"
         )
-    remote = (
-        _run_git(
-            repository,
-            "remote",
-            "get-url",
-            "origin",
-            stdout=subprocess.PIPE,
-            operation=f"Unable to inspect managed PrairieLearn cache {repository}",
-        )
-        .stdout.decode(errors="replace")
-        .strip()
-    )
+    assert remote is not None
     if remote != source.url:
         raise HarnessError(
             f"Managed PrairieLearn cache {repository} has unexpected origin {remote!r}; "
@@ -210,103 +150,77 @@ def _validate_managed_cache(repository: Path, source: PrairieLearnSource) -> Non
 def _fetch_commit(
     repository: Path,
     source: PrairieLearnSource,
+    git: _GitBackend,
     *,
     cache_path: Path | None = None,
 ) -> None:
-    reference = f"{_CACHE_REF_PREFIX}/{source.commit}"
     reported_path = cache_path or repository
     try:
-        _run_git(
-            repository,
-            "fetch",
-            "--no-tags",
-            "--depth=1",
-            "--filter=blob:none",
-            "origin",
-            f"{source.commit}:{reference}",
-            operation=(
-                f"Unable to fetch PrairieLearn revision {source.commit} "
-                f"from {source.url} into {reported_path}"
-            ),
-        )
-    except HarnessError as exc:
+        git.fetch_commit(repository, source.commit)
+    except (_GitFetchError, _GitError) as exc:
         raise HarnessError(
-            f"{exc}. Supply --prairielearn-path with a Git repository containing "
+            f"Unable to fetch PrairieLearn revision {source.commit} from {source.url} "
+            f"into {reported_path}: {exc}. Supply --prairielearn-path with a Git "
+            "repository containing "
             f"revision {source.commit} to run without this fetch"
         ) from exc
 
 
-def _initialize_cache(repository: Path, source: PrairieLearnSource) -> None:
+def _initialize_cache(
+    repository: Path, source: PrairieLearnSource, git: _GitBackend
+) -> None:
     with tempfile.TemporaryDirectory(
         prefix=f".{repository.stem}-", dir=repository.parent
     ) as temporary_directory:
         temporary_repository = Path(temporary_directory) / "repository.git"
-        _run(
-            ["git", "init", "--bare", str(temporary_repository)],
-            stdout=subprocess.DEVNULL,
-            operation=f"Unable to initialize managed PrairieLearn cache {repository}",
-        )
-        _run_git(
-            temporary_repository,
-            "remote",
-            "add",
-            "origin",
-            source.url,
-            operation=f"Unable to configure managed PrairieLearn cache {repository}",
-        )
-        _run_git(
-            temporary_repository,
-            "config",
-            "remote.origin.promisor",
-            "true",
-            operation=f"Unable to configure managed PrairieLearn cache {repository}",
-        )
-        _run_git(
-            temporary_repository,
-            "config",
-            "remote.origin.partialclonefilter",
-            "blob:none",
-            operation=f"Unable to configure managed PrairieLearn cache {repository}",
-        )
-        _fetch_commit(temporary_repository, source, cache_path=repository)
+        try:
+            git.initialize_bare(temporary_repository, source.url)
+        except _GitError as exc:
+            raise HarnessError(
+                f"Unable to initialize managed PrairieLearn cache {repository}: {exc}"
+            ) from exc
+        _fetch_commit(temporary_repository, source, git, cache_path=repository)
         temporary_repository.rename(repository)
 
 
-def _ensure_cached_commit(repository: Path, source: PrairieLearnSource) -> None:
+def _ensure_cached_commit(
+    repository: Path, source: PrairieLearnSource, git: _GitBackend
+) -> None:
     if not repository.exists():
-        _initialize_cache(repository, source)
+        _initialize_cache(repository, source, git)
         return
-    _validate_managed_cache(repository, source)
-    if not _has_commit(repository, source.commit):
-        _fetch_commit(repository, source)
+    _validate_managed_cache(repository, source, git)
+    try:
+        has_commit = git.has_commit(repository, source.commit)
+    except _GitError as exc:
+        raise HarnessError(
+            f"Unable to inspect managed PrairieLearn cache {repository}: {exc}"
+        ) from exc
+    if not has_commit:
+        _fetch_commit(repository, source, git)
 
 
 def _archive_elements(
     repository: Path,
     source: PrairieLearnSource,
     destination: Path,
+    git: _GitBackend,
     *,
     managed_cache: bool = False,
 ) -> Path:
     destination.mkdir(parents=True, exist_ok=True)
     try:
-        archive = _run_git(
-            repository,
-            "archive",
-            "--format=tar",
-            f"{source.commit}:apps/prairielearn",
-            "elements",
-            stdout=subprocess.PIPE,
-            operation=(
-                f"Unable to archive PrairieLearn elements at revision {source.commit} "
-                f"from {repository}"
-            ),
-        ).stdout
-    except HarnessError as exc:
+        archive = git.archive_elements(repository, source.commit)
+    except _GitError as exc:
         if not managed_cache:
-            raise
+            raise HarnessError(
+                f"Unable to archive PrairieLearn elements at revision "
+                f"{source.commit} from {repository}: {exc}"
+            ) from exc
         raise HarnessError(
-            f"{exc}. The managed cache uses {source.url}; supply --prairielearn-path "
+            f"Unable to archive PrairieLearn elements at revision {source.commit} "
+            f"from {repository}: {exc}. The managed cache uses {source.url}; supply "
+            "--prairielearn-path "
             f"with a Git repository containing revision {source.commit} to bypass it"
         ) from exc
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
@@ -319,17 +233,26 @@ def _archive_elements(
     return elements
 
 
-def materialize_cached_elements(source: PrairieLearnSource, destination: Path) -> Path:
+def materialize_cached_elements(
+    source: PrairieLearnSource,
+    destination: Path,
+    *,
+    _git: _GitBackend | None = None,
+    _cache_root: Path | None = None,
+    _lock_factory: _LockFactory | None = None,
+) -> Path:
     """Materialize core elements from the managed repository cache."""
 
-    repository = prairielearn_cache_path(source)
+    git = _git or _SubprocessGitBackend()
+    lock_factory = _lock_factory or _file_lock
+    repository = prairielearn_cache_path(source, cache_root=_cache_root)
     lock_path = repository.with_suffix(f"{repository.suffix}.lock")
     try:
         repository.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(lock_path, timeout=_CACHE_LOCK_TIMEOUT_SECONDS):
-            _ensure_cached_commit(repository, source)
+        with lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
+            _ensure_cached_commit(repository, source, git)
             return _archive_elements(
-                repository, source, destination, managed_cache=True
+                repository, source, destination, git, managed_cache=True
             )
     except Timeout as exc:
         raise HarnessError(
@@ -348,18 +271,29 @@ def materialize_clone_elements(
     clone_path: str | Path,
     source: PrairieLearnSource,
     destination: Path,
+    *,
+    _git: _GitBackend | None = None,
 ) -> Path:
     """Materialize core elements from an authoritative user-supplied repository."""
 
     repository = Path(clone_path).resolve()
-    if not _is_git_repository(repository):
+    git = _git or _SubprocessGitBackend()
+    try:
+        is_repository = git.is_repository(repository)
+    except _GitError as exc:
+        raise HarnessError(f"Unable to inspect {repository}: {exc}") from exc
+    if not is_repository:
         raise HarnessError(
             f"{repository}: --prairielearn-path must name a Git repository"
         )
-    if not _has_commit(repository, source.commit):
+    try:
+        has_commit = git.has_commit(repository, source.commit)
+    except _GitError as exc:
+        raise HarnessError(f"Unable to inspect {repository}: {exc}") from exc
+    if not has_commit:
         raise HarnessError(
             f"{repository}: --prairielearn-path does not contain installed "
             f"PrairieLearn revision {source.commit}; the supplied repository is "
             "authoritative and will not be fetched"
         )
-    return _archive_elements(repository, source, destination)
+    return _archive_elements(repository, source, destination, git)
