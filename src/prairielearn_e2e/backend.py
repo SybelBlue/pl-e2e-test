@@ -14,9 +14,8 @@ from .contract import Phase, snapshot, validate_mutations, validate_serializable
 from .errors import HarnessError
 from .metadata import load_json
 from .repository import (
+    PrairieLearnRepository,
     installed_prairielearn_source,
-    materialize_cached_elements,
-    materialize_clone_elements,
 )
 
 
@@ -100,7 +99,9 @@ class PrairieLearnBackend:
         root = Path(course_root).resolve()
         destination = Path(materialize_root).resolve()
         source = installed_prairielearn_source(root)
-        elements = materialize_clone_elements(clone_path, source, destination)
+        elements = PrairieLearnRepository(source).materialize_clone(
+            clone_path, destination
+        )
         return cls(course_root=root, core_elements_path=elements, commit=source.commit)
 
     @classmethod
@@ -112,12 +113,12 @@ class PrairieLearnBackend:
     ) -> PrairieLearnBackend:
         """Build a backend from an override repository or the managed cache."""
 
-        if prairielearn_path is not None:
-            return cls.from_clone(prairielearn_path, course_root, materialize_root)
         root = Path(course_root).resolve()
         destination = Path(materialize_root).resolve()
         source = installed_prairielearn_source(root)
-        elements = materialize_cached_elements(source, destination)
+        elements = PrairieLearnRepository(source).materialize(
+            destination, prairielearn_path
+        )
         return cls(course_root=root, core_elements_path=elements, commit=source.commit)
 
     def context(self, html: str) -> RenderContext:

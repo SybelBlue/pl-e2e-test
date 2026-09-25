@@ -29,8 +29,22 @@ def example_files() -> dict[str, str]:
     }
 
 
-def fake_lock(_path: Path, _timeout: float) -> nullcontext[None]:
+def fake_lock(path: Path, timeout: float) -> nullcontext[None]:
+    del path, timeout
     return nullcontext()
+
+
+def fake_repository(
+    source: PrairieLearnSource,
+    git_backend: _StubGitBackend,
+    cache_root: Path,
+) -> repository.PrairieLearnRepository:
+    return repository.PrairieLearnRepository(
+        source,
+        cache_root=cache_root,
+        _git=git_backend,
+        _lock_factory=fake_lock,
+    )
 
 
 def test_installed_source_prefers_direct_url(
@@ -96,15 +110,10 @@ def test_managed_cache_fetches_and_reuses_exact_commit(
     source = PrairieLearnSource("https://example.test/upstream.git", "c" * 40)
     git_backend.register_revision(source.url, source.commit, example_files())
     cache_root = fs_root / "cache"
+    managed = fake_repository(source, git_backend, cache_root)
 
-    first = repository.materialize_cached_elements(
-        source,
-        fs_root / "first",
-        _git=git_backend,
-        _cache_root=cache_root,
-        _lock_factory=fake_lock,
-    )
-    cache = repository.prairielearn_cache_path(source, cache_root=cache_root)
+    first = managed.materialize(fs_root / "first")
+    cache = managed.cache_path
 
     assert (first / "pl-example/pl-example.py").read_text() == "VALUE = 1\n"
     assert git_backend.is_bare_repository(cache)
@@ -112,13 +121,7 @@ def test_managed_cache_fetches_and_reuses_exact_commit(
     assert git_backend.has_commit(cache, source.commit)
     assert len(git_backend.fetches) == 1
 
-    second = repository.materialize_cached_elements(
-        source,
-        fs_root / "second",
-        _git=git_backend,
-        _cache_root=cache_root,
-        _lock_factory=fake_lock,
-    )
+    second = managed.materialize_cached(fs_root / "second")
     assert (second / "pl-example/info.json").is_file()
     assert len(git_backend.fetches) == 1
     assert len(git_backend.archives) == 2
@@ -127,12 +130,15 @@ def test_managed_cache_fetches_and_reuses_exact_commit(
 def test_cache_paths_are_isolated_by_source_url(fs_root: Path) -> None:
     commit = "d" * 40
 
-    assert repository.prairielearn_cache_path(
-        PrairieLearnSource("https://example.test/first.git", commit),
-        cache_root=fs_root,
-    ) != repository.prairielearn_cache_path(
-        PrairieLearnSource("https://example.test/second.git", commit),
-        cache_root=fs_root,
+    assert (
+        repository.PrairieLearnRepository(
+            PrairieLearnSource("https://example.test/first.git", commit),
+            cache_root=fs_root,
+        ).cache_path
+        != repository.PrairieLearnRepository(
+            PrairieLearnSource("https://example.test/second.git", commit),
+            cache_root=fs_root,
+        ).cache_path
     )
 
 
@@ -141,16 +147,11 @@ def test_failed_cache_initialization_is_atomic_and_actionable(
 ) -> None:
     source = PrairieLearnSource("https://example.test/missing.git", "e" * 40)
     cache_root = fs_root / "cache"
-    cache = repository.prairielearn_cache_path(source, cache_root=cache_root)
+    managed = fake_repository(source, git_backend, cache_root)
+    cache = managed.cache_path
 
     with pytest.raises(HarnessError) as error:
-        repository.materialize_cached_elements(
-            source,
-            fs_root / "elements",
-            _git=git_backend,
-            _cache_root=cache_root,
-            _lock_factory=fake_lock,
-        )
+        managed.materialize_cached(fs_root / "elements")
 
     message = str(error.value)
     assert source.url in message
@@ -166,19 +167,14 @@ def test_invalid_existing_cache_is_not_deleted(
 ) -> None:
     source = PrairieLearnSource("https://example.test/upstream.git", "f" * 40)
     cache_root = fs_root / "cache"
-    cache = repository.prairielearn_cache_path(source, cache_root=cache_root)
+    managed = fake_repository(source, git_backend, cache_root)
+    cache = managed.cache_path
     cache.mkdir(parents=True)
     marker = cache / "keep"
     marker.write_text("user data")
 
     with pytest.raises(HarnessError, match="remove it and retry"):
-        repository.materialize_cached_elements(
-            source,
-            fs_root / "elements",
-            _git=git_backend,
-            _cache_root=cache_root,
-            _lock_factory=fake_lock,
-        )
+        managed.materialize_cached(fs_root / "elements")
 
     assert marker.read_text() == "user data"
 
@@ -187,14 +183,14 @@ def test_managed_cache_serializes_repository_operations(tmp_path: Path) -> None:
     git_backend = _StubGitBackend(archive_delay=0.05)
     source = PrairieLearnSource("https://example.test/upstream.git", "1" * 40)
     git_backend.register_revision(source.url, source.commit, example_files())
+    managed = repository.PrairieLearnRepository(
+        source,
+        cache_root=tmp_path / "cache",
+        _git=git_backend,
+    )
 
     def materialize(index: int) -> Path:
-        return repository.materialize_cached_elements(
-            source,
-            tmp_path / f"elements-{index}",
-            _git=git_backend,
-            _cache_root=tmp_path / "cache",
-        )
+        return managed.materialize_cached(tmp_path / f"elements-{index}")
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(materialize, range(2)))
@@ -207,27 +203,26 @@ def test_managed_cache_serializes_repository_operations(tmp_path: Path) -> None:
     assert len(git_backend.fetches) == 1
 
 
-def test_managed_cache_reports_lock_timeout(
-    monkeypatch: pytest.MonkeyPatch, fs_root: Path
-) -> None:
+def test_managed_cache_reports_lock_timeout(fs_root: Path) -> None:
     source = PrairieLearnSource("https://example.test/upstream.git", "2" * 40)
 
     class TimingOutLock:
-        def __init__(self, *args: object, **kwargs: object) -> None:
-            pass
-
         def __enter__(self) -> None:
             raise repository.Timeout("cache.lock")
 
         def __exit__(self, *args: object) -> None:
             pass
 
-    monkeypatch.setattr(repository, "FileLock", TimingOutLock)
+    def timing_out_lock(path: Path, timeout: float) -> TimingOutLock:
+        del path, timeout
+        return TimingOutLock()
 
     with pytest.raises(HarnessError, match="Timed out after 120 seconds"):
-        repository.materialize_cached_elements(
-            source, fs_root / "elements", _cache_root=fs_root / "cache"
-        )
+        repository.PrairieLearnRepository(
+            source,
+            cache_root=fs_root / "cache",
+            _lock_factory=timing_out_lock,
+        ).materialize_cached(fs_root / "elements")
 
 
 def test_managed_cache_archive_failure_suggests_repository_override(
@@ -236,15 +231,10 @@ def test_managed_cache_archive_failure_suggests_repository_override(
     source = PrairieLearnSource("https://example.test/upstream.git", "3" * 40)
     git_backend.register_revision(source.url, source.commit, example_files())
     git_backend.archive_failures.add((source.url, source.commit))
+    managed = fake_repository(source, git_backend, fs_root / "cache")
 
     with pytest.raises(HarnessError) as error:
-        repository.materialize_cached_elements(
-            source,
-            fs_root / "elements",
-            _git=git_backend,
-            _cache_root=fs_root / "cache",
-            _lock_factory=fake_lock,
-        )
+        managed.materialize_cached(fs_root / "elements")
 
     assert source.url in str(error.value)
     assert source.commit in str(error.value)
@@ -259,21 +249,59 @@ def test_backend_uses_managed_cache_without_override(
     element = elements / "pl-example"
     element.mkdir(parents=True)
     (element / "info.json").write_text('{"controller":"pl-example.py"}')
-    calls: list[tuple[PrairieLearnSource, Path]] = []
+    calls: list[tuple[PrairieLearnSource, Path, str | Path | None]] = []
     monkeypatch.setattr(backend, "installed_prairielearn_source", lambda root: source)
 
-    def materialize(selected: PrairieLearnSource, destination: Path) -> Path:
-        calls.append((selected, destination))
-        return elements
+    class FakeRepository:
+        def __init__(self, selected: PrairieLearnSource) -> None:
+            self.source = selected
 
-    monkeypatch.setattr(backend, "materialize_cached_elements", materialize)
+        def materialize(
+            self, destination: Path, clone_path: str | Path | None = None
+        ) -> Path:
+            calls.append((self.source, destination, clone_path))
+            return elements
+
+    monkeypatch.setattr(backend, "PrairieLearnRepository", FakeRepository)
 
     result = backend.PrairieLearnBackend.from_environment(
         fs_root, fs_root / "materialized"
     )
 
     assert result.commit == source.commit
-    assert calls == [(source, fs_root / "materialized")]
+    assert calls == [(source, fs_root / "materialized", None)]
+
+
+def test_backend_forwards_explicit_repository_override(
+    monkeypatch: pytest.MonkeyPatch, fs_root: Path
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "7" * 40)
+    elements = fs_root / "cached-elements"
+    element = elements / "pl-example"
+    element.mkdir(parents=True)
+    (element / "info.json").write_text('{"controller":"pl-example.py"}')
+    override = fs_root / "override"
+    calls: list[tuple[Path, str | Path | None]] = []
+    monkeypatch.setattr(backend, "installed_prairielearn_source", lambda root: source)
+
+    class FakeRepository:
+        def __init__(self, selected: PrairieLearnSource) -> None:
+            assert selected == source
+
+        def materialize(
+            self, destination: Path, clone_path: str | Path | None = None
+        ) -> Path:
+            calls.append((destination, clone_path))
+            return elements
+
+    monkeypatch.setattr(backend, "PrairieLearnRepository", FakeRepository)
+
+    result = backend.PrairieLearnBackend.from_environment(
+        fs_root, fs_root / "materialized", override
+    )
+
+    assert result.commit == source.commit
+    assert calls == [(fs_root / "materialized", override)]
 
 
 @pytest.mark.parametrize("bare", [False, True])
@@ -285,12 +313,8 @@ def test_explicit_repository_accepts_worktrees_and_bare_repositories(
     git_backend.register_revision(source.url, source.commit, example_files())
     git_backend.create_repository(selected, source.url, (source.commit,), bare=bare)
 
-    elements = repository.materialize_clone_elements(
-        selected,
-        source,
-        fs_root / "materialized",
-        _git=git_backend,
-    )
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    elements = managed.materialize(fs_root / "materialized", selected)
 
     assert (elements / "pl-example/info.json").is_file()
     assert git_backend.fetches == []
@@ -302,13 +326,9 @@ def test_explicit_repository_missing_commit_fails_without_fetch(
     source = PrairieLearnSource("https://example.test/fork.git", "6" * 40)
     selected = fs_root / "worktree"
     git_backend.create_repository(selected, source.url, bare=False)
+    managed = fake_repository(source, git_backend, fs_root / "cache")
 
     with pytest.raises(HarnessError, match="authoritative and will not be fetched"):
-        repository.materialize_clone_elements(
-            selected,
-            source,
-            fs_root / "elements",
-            _git=git_backend,
-        )
+        managed.materialize_clone(selected, fs_root / "elements")
 
     assert git_backend.fetches == []
