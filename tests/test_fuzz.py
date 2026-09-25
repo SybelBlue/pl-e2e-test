@@ -65,13 +65,82 @@ def test_root_anchored_gitignore_pattern() -> None:
     ) == {Path("README.md")}
 
 
-def test_missing_default_ignore_file_is_empty(tmp_path: Path) -> None:
-    assert (
-        fuzz.load_e2e_diff_ignore(
-            tmp_path / ".question-e2e.diffignore", missing_ok=True
-        )
-        == []
+def test_later_gitignore_pattern_can_negate_earlier_pattern() -> None:
+    assert fuzz.e2e_diff_ignored_files(
+        [Path("uv.lock"), Path("required.lock")], ["*.lock", "!required.lock"]
+    ) == {Path("uv.lock")}
+
+
+def test_loads_diff_ignore_from_pyproject(tmp_path: Path) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text(
+        """
+[tool.pl-e2e-test]
+diffignore = ["/README.md", "*.lock", "!required.lock"]
+""",
+        encoding="utf-8",
     )
+
+    assert fuzz.load_e2e_diff_ignore(config_path) == [
+        "/README.md",
+        "*.lock",
+        "!required.lock",
+    ]
+
+
+@pytest.mark.parametrize(
+    "contents",
+    [
+        "",
+        "[tool.pytest.ini_options]\n",
+        "[tool.pl-e2e-test]\n",
+        "[tool.pl-e2e-test]\ndiffignore = []\n",
+    ],
+)
+def test_missing_or_empty_diff_ignore_configuration_is_empty(
+    tmp_path: Path, contents: str
+) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text(contents, encoding="utf-8")
+
+    assert fuzz.load_e2e_diff_ignore(config_path) == []
+
+
+def test_missing_pyproject_is_empty(tmp_path: Path) -> None:
+    assert fuzz.load_e2e_diff_ignore(tmp_path / "pyproject.toml") == []
+
+
+def test_invalid_pyproject_is_rejected(tmp_path: Path) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text("[tool.pl-e2e-test\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="invalid TOML"):
+        fuzz.load_e2e_diff_ignore(config_path)
+
+
+def test_unreadable_pyproject_is_rejected(tmp_path: Path) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.mkdir()
+
+    with pytest.raises(ValueError, match="Unable to read"):
+        fuzz.load_e2e_diff_ignore(config_path)
+
+
+@pytest.mark.parametrize(
+    "configured_value",
+    ['"README.md"', '["README.md", 1]'],
+)
+def test_diff_ignore_must_be_an_array_of_strings(
+    tmp_path: Path, configured_value: str
+) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text(
+        f"[tool.pl-e2e-test]\ndiffignore = {configured_value}\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(TypeError, match="must be an array of strings"):
+        fuzz.load_e2e_diff_ignore(config_path)
 
 
 def test_main_forwards_selected_questions_and_seed(
@@ -82,11 +151,16 @@ def test_main_forwards_selected_questions_and_seed(
     question = tmp_path / "questions" / "chapter" / "example"
     question.mkdir(parents=True)
     (question / "info.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pl-e2e-test]\ndiffignore = ["README.md"]\n',
+        encoding="utf-8",
+    )
     monkeypatch.setattr(
         fuzz,
         "changed_files_between",
         lambda base, head, repository_root: [
-            Path("questions/chapter/example/server.py")
+            Path("README.md"),
+            Path("questions/chapter/example/server.py"),
         ],
     )
     calls: list[tuple[list[str], Path]] = []
@@ -129,6 +203,28 @@ def test_main_forwards_selected_questions_and_seed(
         )
     ]
     assert "E2E fuzz seed: 12345" in capsys.readouterr().out
+
+
+def test_main_reports_invalid_pyproject(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text("[tool.pl-e2e-test\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit, match="2"):
+        fuzz.main(["--course-root", str(tmp_path)])
+
+    assert "invalid TOML" in capsys.readouterr().err
+
+
+def test_removed_diff_ignore_option_reports_migration(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    with pytest.raises(SystemExit, match="2"):
+        fuzz.main(["--e2ediffignore", ".question-e2e.diffignore"])
+
+    error = capsys.readouterr().err
+    assert "--e2ediffignore has been removed" in error
+    assert "tool.pl-e2e-test.diffignore" in error
 
 
 def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(

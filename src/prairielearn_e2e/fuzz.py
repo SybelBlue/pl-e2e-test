@@ -7,6 +7,7 @@ import os
 import secrets
 import shlex
 import subprocess
+import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,7 +18,7 @@ from .runner import run_tests
 from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
-DEFAULT_E2E_DIFF_IGNORE = Path(".question-e2e.diffignore")
+PYPROJECT_CONFIG = Path("pyproject.toml")
 
 
 def git_repository_root(start: Path) -> Path:
@@ -32,17 +33,36 @@ def git_repository_root(start: Path) -> Path:
     return Path(result.stdout.strip()).resolve()
 
 
-def load_e2e_diff_ignore(config_path: Path, *, missing_ok: bool = False) -> list[str]:
-    """Load Git-style ignore rules used by E2E change detection."""
+def load_e2e_diff_ignore(config_path: Path) -> list[str]:
+    """Load Git-style ignore rules from a course's pyproject.toml."""
 
     try:
-        return config_path.read_text(encoding="utf-8").splitlines()
+        with config_path.open("rb") as config_file:
+            config = tomllib.load(config_file)
     except FileNotFoundError:
-        if missing_ok:
-            return []
-        raise ValueError(f"Unable to read {config_path}: file does not exist") from None
+        return []
+    except tomllib.TOMLDecodeError as exc:
+        raise ValueError(f"Unable to read {config_path}: invalid TOML: {exc}") from exc
     except OSError as exc:
         raise ValueError(f"Unable to read {config_path}: {exc}") from exc
+
+    tool_config = config.get("tool", {})
+    if not isinstance(tool_config, dict):
+        raise TypeError(f"Invalid configuration in {config_path}: tool must be a table")
+    e2e_config = tool_config.get("pl-e2e-test", {})
+    if not isinstance(e2e_config, dict):
+        raise TypeError(
+            f"Invalid configuration in {config_path}: tool.pl-e2e-test must be a table"
+        )
+    ignore_rules = e2e_config.get("diffignore", [])
+    if not isinstance(ignore_rules, list) or not all(
+        isinstance(rule, str) for rule in ignore_rules
+    ):
+        raise TypeError(
+            f"Invalid configuration in {config_path}: "
+            "tool.pl-e2e-test.diffignore must be an array of strings"
+        )
+    return ignore_rules
 
 
 def e2e_diff_ignored_files(
@@ -195,8 +215,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument(
         "--e2ediffignore",
-        type=Path,
-        help="E2E change-detection ignore file (default: COURSE_ROOT/.question-e2e.diffignore)",
+        help=argparse.SUPPRESS,
     )
     parser.add_argument(
         "--shard",
@@ -211,6 +230,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="write a mergeable JSON result blob for this shard",
     )
     args, pytest_args = parser.parse_known_args(argv)
+    if args.e2ediffignore is not None:
+        parser.error(
+            "--e2ediffignore has been removed; configure "
+            "tool.pl-e2e-test.diffignore in COURSE_ROOT/pyproject.toml"
+        )
     shard: Shard | None = args.shard
     if args.shard_report is not None and shard is None:
         parser.error("--shard-report requires --shard")
@@ -226,17 +250,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"could not find the course Git repository: {exc}")
 
-    ignore_path = args.e2ediffignore
-    if ignore_path is None:
-        ignore_path = repository_root / DEFAULT_E2E_DIFF_IGNORE
-        missing_ok = True
-    else:
-        if not ignore_path.is_absolute():
-            ignore_path = repository_root / ignore_path
-        missing_ok = False
     try:
-        ignored_patterns = load_e2e_diff_ignore(ignore_path, missing_ok=missing_ok)
-    except ValueError as exc:
+        ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
+    except (TypeError, ValueError) as exc:
         parser.error(str(exc))
 
     changed_files = changed_files_between(args.base, args.head, repository_root)
