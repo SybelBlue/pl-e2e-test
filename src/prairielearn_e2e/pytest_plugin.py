@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import shlex
 from pathlib import Path
 from typing import Any, cast
 
@@ -30,7 +31,10 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption(
         "--prairielearn-path",
         metavar="PATH",
-        help="PrairieLearn Git clone containing the installed pinned revision",
+        help=(
+            "PrairieLearn Git repository containing the installed pinned revision "
+            "(default: managed user cache)"
+        ),
     )
     group.addoption(
         "--seed-count",
@@ -83,6 +87,7 @@ def pytest_report_header(config: pytest.Config) -> str | None:
     fuzz_seeds = cast(bool, config.getoption("fuzz_seeds"))
     fuzz_seed = cast(int | None, config.getoption("fuzz_seed"))
     replay_command = cast(str, config.getoption("seed_replay_command"))
+    prairielearn_path = cast(str | None, config.getoption("prairielearn_path"))
     if not paths:
         return None
 
@@ -96,11 +101,14 @@ def pytest_report_header(config: pytest.Config) -> str | None:
         return seed_list
     if not fuzz_seeds:
         return None
+    replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
+    if prairielearn_path is not None:
+        replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
     return "\n".join(
         (
             f"E2E fuzz seed: {fuzz_seed}",
             seed_list,
-            f"Replay with: {replay_command} --fuzz-seed {fuzz_seed}",
+            f"Replay with: {replay}",
         )
     )
 
@@ -156,12 +164,8 @@ def prairielearn_backend(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> PrairieLearnBackend:
     clone = cast(str | None, request.config.getoption("prairielearn_path"))
-    if not clone:
-        raise pytest.UsageError(
-            "--prairielearn-path is required when --question-path is provided"
-        )
-    return PrairieLearnBackend.from_clone(
-        clone,
+    return PrairieLearnBackend.from_environment(
         _course_root(request.config),
         tmp_path_factory.mktemp("prairielearn-core"),
+        clone,
     )

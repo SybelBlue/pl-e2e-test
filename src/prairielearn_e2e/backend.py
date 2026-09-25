@@ -1,14 +1,9 @@
 from __future__ import annotations
 
 import io
-import json
 import os
-import subprocess
 import sys
-import tarfile
-import tomllib
 from contextlib import redirect_stderr, redirect_stdout
-from importlib.metadata import distribution
 from pathlib import Path
 from typing import Any, cast
 
@@ -18,45 +13,11 @@ from prairielearn.internal.question_phases import ElementInfo, RenderContext
 from .contract import Phase, snapshot, validate_mutations, validate_serializable
 from .errors import HarnessError
 from .metadata import load_json
-
-
-def installed_prairielearn_commit(course_root: Path) -> str:
-    """Return the exact PrairieLearn Git revision used by this environment."""
-
-    direct_url = distribution("prairielearn").read_text("direct_url.json")
-    if direct_url:
-        parsed = json.loads(direct_url)
-        commit = parsed.get("vcs_info", {}).get("commit_id")
-        if isinstance(commit, str) and commit:
-            return commit
-
-    lock = tomllib.loads((course_root / "uv.lock").read_text(encoding="utf-8"))
-    for package in lock.get("package", []):
-        if package.get("name") != "prairielearn":
-            continue
-        git = package.get("source", {}).get("git")
-        if isinstance(git, str) and "#" in git:
-            return git.rsplit("#", 1)[1]
-    raise HarnessError("Could not determine the installed PrairieLearn Git revision")
-
-
-def _run_git(
-    clone: Path, *args: str, stdout: int | None = None
-) -> subprocess.CompletedProcess[bytes]:
-    try:
-        return subprocess.run(
-            ["git", "-C", str(clone), *args],
-            check=True,
-            stdout=stdout,
-            stderr=subprocess.PIPE,
-        )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        detail = ""
-        if isinstance(exc, subprocess.CalledProcessError) and exc.stderr:
-            detail = f": {exc.stderr.decode(errors='replace').strip()}"
-        raise HarnessError(
-            f"Unable to read PrairieLearn clone {clone}{detail}"
-        ) from exc
+from .repository import (
+    installed_prairielearn_source,
+    materialize_cached_elements,
+    materialize_clone_elements,
+)
 
 
 def _load_elements(root: Path, element_type: str) -> dict[str, ElementInfo]:
@@ -136,31 +97,28 @@ class PrairieLearnBackend:
         course_root: str | Path,
         materialize_root: str | Path,
     ) -> PrairieLearnBackend:
-        clone = Path(clone_path).resolve()
         root = Path(course_root).resolve()
         destination = Path(materialize_root).resolve()
-        if not (clone / ".git").exists():
-            raise HarnessError(f"{clone}: --prairielearn-path must name a Git clone")
+        source = installed_prairielearn_source(root)
+        elements = materialize_clone_elements(clone_path, source, destination)
+        return cls(course_root=root, core_elements_path=elements, commit=source.commit)
 
-        commit = installed_prairielearn_commit(root)
-        _run_git(clone, "cat-file", "-e", f"{commit}^{{commit}}")
-        destination.mkdir(parents=True, exist_ok=True)
-        archive = _run_git(
-            clone,
-            "archive",
-            "--format=tar",
-            f"{commit}:apps/prairielearn",
-            "elements",
-            stdout=subprocess.PIPE,
-        ).stdout
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-            tar.extractall(destination, filter="data")
-        elements = destination / "elements"
-        if not elements.is_dir():
-            raise HarnessError(
-                f"PrairieLearn revision {commit} contains no core elements"
-            )
-        return cls(course_root=root, core_elements_path=elements, commit=commit)
+    @classmethod
+    def from_environment(
+        cls,
+        course_root: str | Path,
+        materialize_root: str | Path,
+        prairielearn_path: str | Path | None = None,
+    ) -> PrairieLearnBackend:
+        """Build a backend from an override repository or the managed cache."""
+
+        if prairielearn_path is not None:
+            return cls.from_clone(prairielearn_path, course_root, materialize_root)
+        root = Path(course_root).resolve()
+        destination = Path(materialize_root).resolve()
+        source = installed_prairielearn_source(root)
+        elements = materialize_cached_elements(source, destination)
+        return cls(course_root=root, core_elements_path=elements, commit=source.commit)
 
     def context(self, html: str) -> RenderContext:
         return {

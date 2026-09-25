@@ -183,7 +183,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=int,
         help="master seed for reproducible pseudo-random variant seeds",
     )
-    parser.add_argument("--prairielearn-path", type=Path, required=True)
+    parser.add_argument(
+        "--prairielearn-path",
+        type=Path,
+        help=(
+            "PrairieLearn Git repository containing the installed pinned revision "
+            "(default: managed user cache)"
+        ),
+    )
     parser.add_argument(
         "--e2ediffignore",
         type=Path,
@@ -229,20 +236,25 @@ def main(argv: Sequence[str] | None = None) -> int:
     seeds = variant_seeds({}, args.seed_count, fuzz_seed)
     print(f"E2E fuzz seed: {fuzz_seed}")
     print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
-    print(
-        f"Replay with: pl-e2e-test-diff --fuzz-seed {fuzz_seed} "
-        f"--prairielearn-path {shlex.quote(os.fspath(args.prairielearn_path))}",
-        flush=True,
-    )
+    replay_arguments = ["pl-e2e-test-diff", "--fuzz-seed", str(fuzz_seed)]
+    test_arguments: list[str] = []
+    if args.prairielearn_path is not None:
+        replay_arguments.extend(
+            ("--prairielearn-path", os.fspath(args.prairielearn_path))
+        )
+        test_arguments.extend(
+            ("--prairielearn-path", os.fspath(args.prairielearn_path))
+        )
+    print(f"Replay with: {shlex.join(replay_arguments)}", flush=True)
 
-    test_arguments = [
-        "--prairielearn-path",
-        os.fspath(args.prairielearn_path),
-        "--seed-count",
-        str(args.seed_count),
-        "--fuzz-seed",
-        str(fuzz_seed),
-    ]
+    test_arguments.extend(
+        [
+            "--seed-count",
+            str(args.seed_count),
+            "--fuzz-seed",
+            str(fuzz_seed),
+        ]
+    )
     for question_path in question_paths:
         print(
             f"Testing {shlex.quote(os.fspath(question_path))} "

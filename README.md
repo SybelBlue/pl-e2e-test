@@ -15,7 +15,6 @@ The package installs the reusable `prairielearn_e2e` Python API and these comman
 
 - Python 3.13 or newer
 - Git 2.30 or newer
-- A local PrairieLearn Git clone containing the revision installed by uv
 
 The harness depends on pytest, Pyright, Ruff, Chevron, JSON Schema, lxml, NumPy,
 and PrairieLearn. PrairieLearn's Python package is currently consumed from its Git
@@ -52,7 +51,6 @@ Pass a question, a directory of questions, or an `info.json` file. Repeat
 
 ```sh
 uv run pl-e2e-test \
-  --prairielearn-path /path/to/PrairieLearn \
   --question-path questions \
   --seed-count 3
 ```
@@ -62,7 +60,6 @@ pytest markers. Any remaining arguments are passed to pytest:
 
 ```sh
 uv run pl-e2e-test \
-  --prairielearn-path /path/to/PrairieLearn \
   --question-path questions/chapter/example \
   --fuzz-seeds -m render -x -vv
 ```
@@ -73,9 +70,18 @@ zero. Question metadata with `singleVariant: true` always uses seed zero.
 
 The course must provide `.prairielearn/schemas/infoQuestion.json`. The harness checks
 question metadata against that schema and uses the exact PrairieLearn revision
-installed in the uv environment. `--prairielearn-path` must point at a clone that
-contains that commit; only its Python element controllers are archived into the test
-run's temporary directory.
+installed in the uv environment. It stores a bare, partial PrairieLearn repository in
+the platform-standard user cache directory. The first use of a new Git source or
+revision requires network access; later runs reuse that exact revision offline. The
+uv lockfile, rather than the cache, decides which revision is tested.
+
+To use an existing PrairieLearn worktree or bare repository instead, pass
+`--prairielearn-path /path/to/PrairieLearn`. The repository must already contain the
+installed revision. An explicit path is authoritative: the harness does not fetch into
+it or fall back to the managed cache. In either mode, only the pinned revision's Python
+element controllers are archived into the test run's temporary directory. Standard
+cache environment settings such as `XDG_CACHE_HOME` can relocate the managed cache;
+CI systems can persist that directory between runs if desired.
 
 ### Question-local configuration
 
@@ -114,7 +120,6 @@ The diff runner tests changed question directories. A non-ignored changed file o
 uv run pl-e2e-test-diff \
   --base origin/main \
   --head HEAD \
-  --prairielearn-path /path/to/PrairieLearn \
   --seed-count 10
 ```
 

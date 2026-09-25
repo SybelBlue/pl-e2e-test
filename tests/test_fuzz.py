@@ -130,6 +130,60 @@ def test_main_forwards_selected_questions_and_seed(
     assert "E2E fuzz seed: 12345" in capsys.readouterr().out
 
 
+def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("questions/example/server.py")],
+    )
+    calls: list[list[str]] = []
+
+    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+        assert course_root == tmp_path
+        calls.append(arguments)
+        return 0
+
+    monkeypatch.setattr(fuzz, "run_tests", fake_run)
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--seed-count",
+                "2",
+                "--fuzz-seed",
+                "9876",
+            ]
+        )
+        == 0
+    )
+
+    assert calls == [
+        [
+            "--seed-count",
+            "2",
+            "--fuzz-seed",
+            "9876",
+            "--question-path",
+            "questions/example",
+        ]
+    ]
+    replay = next(
+        line
+        for line in capsys.readouterr().out.splitlines()
+        if line.startswith("Replay")
+    )
+    assert replay == "Replay with: pl-e2e-test-diff --fuzz-seed 9876"
+
+
 def test_empty_diff_does_not_generate_a_seed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
