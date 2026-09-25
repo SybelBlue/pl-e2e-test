@@ -96,7 +96,7 @@ def add_regression_seed(course_root: Path, question_path: Path, seed: int) -> bo
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="pl-e2e-test add-seed", description=__doc__)
     parser.add_argument("question_path", type=Path)
     parser.add_argument("variant_seed", type=_variant_seed)
     parser.add_argument("--course-root", type=Path)

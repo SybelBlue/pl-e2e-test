@@ -659,7 +659,8 @@ def merge_reports(inputs: Sequence[Path], junitxml: Path) -> int:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Merge pl-e2e-test shard reports into one terminal and JUnit report."
+        prog="pl-e2e-test reports",
+        description="Merge pl-e2e-test shard reports into one terminal and JUnit report.",
     )
     parser.add_argument("reports", nargs="+", type=Path)
     parser.add_argument("--junitxml", type=Path, default=Path("pl-e2e-results.xml"))
@@ -667,7 +668,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return merge_reports(args.reports, args.junitxml)
     except (OSError, ReportError) as exc:
-        print(f"pl-e2e-merge-reports: error: {exc}", file=sys.stderr)
+        print(f"pl-e2e-test reports: error: {exc}", file=sys.stderr)
         return 2
 
 

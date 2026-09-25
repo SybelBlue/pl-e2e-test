@@ -71,11 +71,9 @@ def smoke(artifact: Path, version: str) -> None:
                 for entry_point in distribution.entry_points
                 if entry_point.group == "console_scripts"
             }
-            expected_merger = "prairielearn_e2e.reporting:main"
-            if console_scripts.get("pl-e2e-merge-reports") != expected_merger:
-                raise RuntimeError(
-                    f"{artifact}: missing pl-e2e-merge-reports console script"
-                )
+            expected_cli = "prairielearn_e2e.cli:main"
+            if console_scripts.get("pl-e2e-test") != expected_cli:
+                raise RuntimeError(f"{artifact}: missing pl-e2e-test console script")
         finally:
             sys.path.remove(os.fspath(target))
             for name in tuple(sys.modules):

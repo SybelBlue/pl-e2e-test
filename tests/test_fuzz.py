@@ -278,7 +278,7 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("Replay")
     )
-    assert replay == "Replay with: pl-e2e-test-diff --fuzz-seed 9876"
+    assert replay == "Replay with: pl-e2e-test diff --fuzz-seed 9876"
 
 
 def test_empty_diff_does_not_generate_a_seed(

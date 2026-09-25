@@ -5,12 +5,16 @@ generate, prepare, render, parse, grade, test, and file phases. It was extracted
 from the `pl-oer-lv102` course so that courses can install one uv-managed tool
 instead of copying the harness and its support scripts.
 
-The package installs the reusable `prairielearn_e2e` Python API and these commands:
+The package installs the reusable `prairielearn_e2e` Python API and a single
+`pl-e2e-test` command:
 
-- `pl-e2e-test` runs the installed lifecycle pytest suite.
-- `pl-e2e-test-diff` fuzzes questions selected from a Git diff.
-- `pl-e2e-add-regression-seed` records a failing concrete variant seed.
-- `pl-e2e-merge-reports` merges parallel shard results into terminal and JUnit reports.
+- `pl-e2e-test` (no command, or any pytest/harness options) runs the installed
+  lifecycle pytest suite.
+- `pl-e2e-test diff` fuzzes questions selected from a Git diff.
+- `pl-e2e-test add-seed` records a failing concrete variant seed.
+- `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
+- `pl-e2e-test version` prints the installed version.
+- `pl-e2e-test help [COMMAND]` prints top-level help, or one command's help.
 
 ## Requirements and installation
 
@@ -82,7 +86,7 @@ same checkout and arguments. Sharded fuzz runs must also use one explicit shared
 merge them into a combined terminal summary and JUnit report:
 
 ```sh
-uv run pl-e2e-merge-reports e2e-reports \
+uv run pl-e2e-test reports e2e-reports \
   --junitxml pl-e2e-results.xml
 ```
 
@@ -138,7 +142,7 @@ jobs:
           merge-multiple: true
       - name: Merge reports
         run: |
-          uv run pl-e2e-merge-reports e2e-reports \
+          uv run pl-e2e-test reports e2e-reports \
             --junitxml pl-e2e-results.xml
       - name: Upload merged JUnit report
         if: ${{ always() }}
@@ -185,7 +189,7 @@ questions automatically skip only the grade check.
 Record the concrete seed shown in a failing pytest case with:
 
 ```sh
-uv run pl-e2e-add-regression-seed \
+uv run pl-e2e-test add-seed \
   questions/chapter/example 1843927501
 ```
 
@@ -198,7 +202,7 @@ The diff runner tests changed question directories. A non-ignored changed file o
 `questions/` selects every question:
 
 ```sh
-uv run pl-e2e-test-diff \
+uv run pl-e2e-test diff \
   --base origin/main \
   --head HEAD \
   --seed-count 10
@@ -224,7 +228,7 @@ To migrate from `.question-e2e.diffignore`, copy its non-comment rules into the
 
 In pull-request CI, fetch the base commit before running the command and pass the
 appropriate base and head SHAs. Set `--fuzz-seed` to replay a reported run.
-`pl-e2e-test-diff` accepts the same `--shard` and `--shard-report` options. If a diff
+`pl-e2e-test diff` accepts the same `--shard` and `--shard-report` options. If a diff
 selects no questions, it writes a successful empty shard report so the merge job can
 still verify that every matrix job completed.
 

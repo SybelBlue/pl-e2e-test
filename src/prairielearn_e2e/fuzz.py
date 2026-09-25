@@ -195,7 +195,7 @@ def positive_integer(value: str) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="pl-e2e-test diff", description=__doc__)
     parser.add_argument("--course-root", type=Path)
     parser.add_argument("--base", default="main", help="base Git ref (default: main)")
     parser.add_argument("--head", default="HEAD", help="head Git ref (default: HEAD)")
@@ -274,7 +274,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     seeds = variant_seeds({}, args.seed_count, fuzz_seed)
     print(f"E2E fuzz seed: {fuzz_seed}")
     print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
-    replay_arguments = ["pl-e2e-test-diff", "--fuzz-seed", str(fuzz_seed)]
+    replay_arguments = ["pl-e2e-test", "diff", "--fuzz-seed", str(fuzz_seed)]
     test_arguments: list[str] = []
     if args.prairielearn_path is not None:
         replay_arguments.extend(

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pl-e2e-test"
-version = "0.1.1"
+version = "0.1.2"
 description = "Fuzz PrairieLearn question lifecycles against the real Python element runtime"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -31,10 +31,7 @@ Issues = "https://github.com/PrairieLearn/pl-e2e-test/issues"
 Repository = "https://github.com/PrairieLearn/pl-e2e-test"
 
 [project.scripts]
-pl-e2e-test = "prairielearn_e2e.runner:main"
-pl-e2e-test-diff = "prairielearn_e2e.fuzz:main"
-pl-e2e-add-regression-seed = "prairielearn_e2e.regression:main"
-pl-e2e-merge-reports = "prairielearn_e2e.reporting:main"
+pl-e2e-test = "prairielearn_e2e.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
