@@ -343,7 +343,7 @@ requires-dist = [
     { name = "jsonschema", specifier = ">=4.26" },
     { name = "lxml", specifier = ">=6.1" },
     { name = "numpy", specifier = ">=2.4" },
-    { name = "prairielearn", git = "https://github.com/PrairieLearn/PrairieLearn.git?subdirectory=apps%2Fprairielearn%2Fpython&rev=2c60f70a0ef817a2dc33fe15cb8e56de5035d6ed" },
+    { name = "prairielearn", git = "https://github.com/PrairieLearn/PrairieLearn.git?subdirectory=apps%2Fprairielearn%2Fpython" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.1" },
     { name = "ruff", specifier = ">=0.16" },
@@ -370,7 +370,7 @@ wheels = [
 [[package]]
 name = "prairielearn"
 version = "0.0.0+internal"
-source = { git = "https://github.com/PrairieLearn/PrairieLearn.git?subdirectory=apps%2Fprairielearn%2Fpython&rev=2c60f70a0ef817a2dc33fe15cb8e56de5035d6ed#2c60f70a0ef817a2dc33fe15cb8e56de5035d6ed" }
+source = { git = "https://github.com/PrairieLearn/PrairieLearn.git?subdirectory=apps%2Fprairielearn%2Fpython#242ac35822762148e1c7434ed09468c23e6a02b9" }
 dependencies = [
     { name = "coloraide" },
     { name = "jsonschema" },
