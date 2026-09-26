@@ -197,6 +197,9 @@ def positive_integer(value: str) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pl-e2e-test diff", description=__doc__)
     parser.add_argument("--course-root", type=Path)
+    parser.add_argument(
+        "--config", type=Path, help="TOML config (default: COURSE_ROOT/pyproject.toml)"
+    )
     parser.add_argument("--base", default="main", help="base Git ref (default: main)")
     parser.add_argument("--head", default="HEAD", help="head Git ref (default: HEAD)")
     parser.add_argument("--seed-count", type=positive_integer, default=10)
@@ -276,6 +279,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
     replay_arguments = ["pl-e2e-test", "diff", "--fuzz-seed", str(fuzz_seed)]
     test_arguments: list[str] = []
+    if args.config is not None:
+        replay_arguments.extend(("--config", os.fspath(args.config)))
+        test_arguments.extend(("--config", os.fspath(args.config)))
     if args.prairielearn_path is not None:
         replay_arguments.extend(
             ("--prairielearn-path", os.fspath(args.prairielearn_path))

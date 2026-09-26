@@ -6,7 +6,7 @@ from typing import Any
 
 import lxml.html
 
-from .config import ELEMENT_SOLUTION_ANSWER_SELECTORS, NON_GRADABLE_ANSWER_SELECTORS
+from .config import DEFAULT_CONFIG, HarnessConfig
 from .errors import HarnessError
 
 _SIMPLE_CSS_SELECTOR = re.compile(
@@ -100,17 +100,23 @@ def _answer_names_matching_selectors(
     return frozenset(names)
 
 
-def element_solution_answer_names(html: str) -> frozenset[str]:
+def element_solution_answer_names(
+    html: str, config: HarnessConfig = DEFAULT_CONFIG
+) -> frozenset[str]:
     """Return answer names whose solution is owned by the element.
 
     These elements do not need an entry in ``correct_answers``, but they can
     still be graded and must remain part of the parse/grade lifecycle checks.
     """
 
-    return _answer_names_matching_selectors(html, ELEMENT_SOLUTION_ANSWER_SELECTORS)
+    return _answer_names_matching_selectors(
+        html, config.element_solution_answer_selectors
+    )
 
 
-def non_gradable_answer_names(html: str) -> frozenset[str]:
+def non_gradable_answer_names(
+    html: str, config: HarnessConfig = DEFAULT_CONFIG
+) -> frozenset[str]:
     """Return answer names intentionally excluded from server-side grading.
 
     Configured display-only elements still carry an ``answers-name`` for
@@ -118,15 +124,20 @@ def non_gradable_answer_names(html: str) -> frozenset[str]:
     partial score.
     """
 
-    return _answer_names_matching_selectors(html, NON_GRADABLE_ANSWER_SELECTORS)
+    return _answer_names_matching_selectors(html, config.non_gradable_answer_selectors)
 
 
 def validate_declared_answers(
-    html: str, correct_answers: dict[str, Any], show_correct_answer: bool
+    html: str,
+    correct_answers: dict[str, Any],
+    show_correct_answer: bool,
+    config: HarnessConfig = DEFAULT_CONFIG,
 ) -> tuple[str, ...]:
     names = declared_answer_names(html)
     if show_correct_answer:
-        ignored = non_gradable_answer_names(html) | element_solution_answer_names(html)
+        ignored = non_gradable_answer_names(
+            html, config
+        ) | element_solution_answer_names(html, config)
         require_correct_answers(
             tuple(name for name in names if name not in ignored), correct_answers
         )

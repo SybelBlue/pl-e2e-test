@@ -13,6 +13,7 @@ import lxml.html
 import numpy as np
 
 from .backend import PrairieLearnBackend
+from .config import DEFAULT_CONFIG, HarnessConfig
 from .contract import PHASE_FIELDS, Phase
 from .discovery import QuestionCase
 from .errors import HarnessError, UnsupportedQuestion
@@ -112,6 +113,7 @@ class QuestionHarness:
         backend: PrairieLearnBackend,
         *,
         course_root: str | Path | None = None,
+        config: HarnessConfig = DEFAULT_CONFIG,
     ) -> None:
         if isinstance(question, QuestionCase):
             self.question = question
@@ -124,6 +126,7 @@ class QuestionHarness:
                 directory = directory.parent
             self.question = QuestionCase(directory.resolve(), root)
         self.backend = backend
+        self.config = config
 
     def _options(self) -> dict[str, Any]:
         directory = self.question.directory
@@ -333,12 +336,12 @@ class QuestionHarness:
 
             show_correct = metadata.get("showCorrectAnswer", True)
             answer_names = validate_declared_answers(
-                prepared_html, base["correct_answers"], show_correct
+                prepared_html, base["correct_answers"], show_correct, self.config
             )
             tested_answer_names = tuple(
                 name
                 for name in answer_names
-                if name not in non_gradable_answer_names(prepared_html)
+                if name not in non_gradable_answer_names(prepared_html, self.config)
             )
             rendered_question = self._render(
                 source, base, server, panel="question", show_correct=show_correct

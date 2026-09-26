@@ -503,7 +503,7 @@ def _print_terminal(results: Sequence[ItemResult], warnings: Sequence[str]) -> N
             print(f"{result.outcome.upper():8} {result.nodeid}")
     duration = sum(result.duration for result in results)
     print(
-        f"==================== {_summary(results)} in {duration:.2f}s "
+        f"==================== {_summary(results)}; combined test time: {duration:.2f}s "
         "===================="
     )
 

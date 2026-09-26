@@ -11,6 +11,8 @@ from prairielearn_e2e.sharding import Shard
 class FakeConfig:
     def __init__(self, prairielearn_path: str | None) -> None:
         self.options: dict[str, Any] = {
+            "e2e_config": None,
+            "course_root": None,
             "question_path": ["questions/example"],
             "fuzz_seeds": True,
             "fuzz_seed": 12345,

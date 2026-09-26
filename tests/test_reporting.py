@@ -95,7 +95,7 @@ def test_merge_reports_writes_terminal_and_junit(
 
     assert merge_reports([report_dir], junit) == 0
 
-    assert "2 passed, 1 skipped" in capsys.readouterr().out
+    assert "2 passed, 1 skipped; combined test time: 2.25s" in capsys.readouterr().out
     suite = ET.parse(junit).getroot().find("testsuite")
     assert suite is not None
     assert suite.attrib == {

@@ -231,6 +231,25 @@ element controllers are archived into the test run's temporary directory. Standa
 cache environment settings such as `XDG_CACHE_HOME` can relocate the managed cache;
 CI systems can persist that directory between runs if desired.
 
+### Harness configuration
+
+Selector settings are read automatically from the course's `pyproject.toml`:
+
+```toml
+[tool.pl-e2e-test]
+elementSolutionSelectors = ["pl-sketch"]
+nonGradableSelectors = ['pl-sketch[read-only="true"]', 'pl-sketch[read-only="1"]']
+```
+
+These are the defaults. `elementSolutionSelectors` identifies elements that provide
+solutions without a `correct_answers` entry. `nonGradableSelectors` excludes
+display-only answers from grading checks. Each supplied list replaces its default;
+omitted settings keep their defaults, and `[]` disables a list.
+
+Use `--config path/to/settings.toml` to select another TOML file with the same
+`[tool.pl-e2e-test]` table. This works with normal runs, `diff`, and arguments after
+`parallel run` or `parallel diff`. Explicit paths are relative to the working directory.
+
 ### Question-local configuration
 
 Store saved concrete seeds and narrow phase skips in `.question-e2e.json` beside the
@@ -306,6 +325,11 @@ from prairielearn_e2e import PrairieLearnBackend, QuestionCase, QuestionHarness
 `QuestionHarness.run_generate`, `run_prepare`, `run_render`, and `run_grade` execute
 increasingly complete portions of the lifecycle. `run_variant` remains an alias for
 the complete grade path.
+
+Pass `config=load_config(course_root=course_root)` to `QuestionHarness` to load the
+course's TOML settings, or `config=load_config("settings.toml")` for an explicit file.
+`load_config` and `HarnessConfig` are exported from `prairielearn_e2e`. Omitting
+`config` uses the built-in defaults.
 
 ## Development
 

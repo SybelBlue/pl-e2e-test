@@ -175,6 +175,8 @@ def test_main_forwards_selected_questions_and_seed(
         [
             "--course-root",
             str(tmp_path),
+            "--config",
+            "custom settings.toml",
             "--prairielearn-path",
             "/tmp/prairielearn",
             "--seed-count",
@@ -189,6 +191,8 @@ def test_main_forwards_selected_questions_and_seed(
     assert calls == [
         (
             [
+                "--config",
+                "custom settings.toml",
                 "--prairielearn-path",
                 "/tmp/prairielearn",
                 "--seed-count",
@@ -202,7 +206,9 @@ def test_main_forwards_selected_questions_and_seed(
             tmp_path,
         )
     ]
-    assert "E2E fuzz seed: 12345" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "E2E fuzz seed: 12345" in output
+    assert "--config 'custom settings.toml'" in output
 
 
 def test_main_reports_invalid_pyproject(

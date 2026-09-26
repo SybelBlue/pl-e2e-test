@@ -69,3 +69,32 @@ def test_grade_check_reaches_grading_hooks(tmp_path: Path) -> None:
 
     with pytest.raises(RuntimeError, match="grading reached"):
         harness.run_grade(0)
+
+
+def test_custom_config_applies_to_render_and_grade(tmp_path: Path) -> None:
+    from prairielearn_e2e import HarnessConfig
+    from prairielearn_e2e.errors import HarnessError
+
+    harness, backend = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(
+        '<custom-display answers-name="display"></custom-display>'
+        '<custom-input answers-name="answer"></custom-input>'
+    )
+    (harness.question.directory / "server.py").write_text(
+        "def test(data):\n"
+        '    data["raw_submitted_answers"]["answer"] = "yes"\n'
+        '    data["partial_scores"]["answer"] = {"score": 1}\n'
+    )
+    with pytest.raises(HarnessError, match="non-null correct answers"):
+        harness.run_render(0)
+
+    configured = QuestionHarness(
+        harness.question,
+        cast(PrairieLearnBackend, backend),
+        config=HarnessConfig(
+            element_solution_answer_selectors=("custom-input",),
+            non_gradable_answer_selectors=("custom-display",),
+        ),
+    )
+    configured.run_render(0)
+    assert configured.run_grade(0).score == 1

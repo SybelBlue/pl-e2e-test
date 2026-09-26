@@ -37,9 +37,6 @@ pl-e2e-test = "prairielearn_e2e.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
-[tool.setuptools.package-data]
-prairielearn_e2e = ["config.json"]
-
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 

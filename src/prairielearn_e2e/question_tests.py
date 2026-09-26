@@ -28,7 +28,12 @@ def _run_check(
         pytest.skip(reason)
     backend: PrairieLearnBackend = request.getfixturevalue("prairielearn_backend")
     try:
-        check(QuestionHarness(question, backend), seed)
+        check(
+            QuestionHarness(
+                question, backend, config=request.getfixturevalue("harness_config")
+            ),
+            seed,
+        )
     except UnsupportedQuestion as exc:
         pytest.skip(str(exc))
 

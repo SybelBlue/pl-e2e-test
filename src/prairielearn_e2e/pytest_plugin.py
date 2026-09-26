@@ -13,11 +13,13 @@ from typing import Any, cast
 import pytest
 
 from .backend import PrairieLearnBackend
+from .config import HarnessConfig, load_config
 from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
 from .reporting import ShardReportRecorder, serialize_pytest_report
 from .sharding import Shard, parse_shard, selected_group_keys
 
+_CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
 _REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
 _EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _active_recorder: ShardReportRecorder | None = None
@@ -25,6 +27,12 @@ _active_recorder: ShardReportRecorder | None = None
 
 def pytest_addoption(parser: pytest.Parser) -> None:
     group = parser.getgroup("prairielearn-e2e")
+    group.addoption(
+        "--config",
+        dest="e2e_config",
+        metavar="PATH",
+        help="TOML config (default: COURSE_ROOT/pyproject.toml)",
+    )
     group.addoption(
         "--course-root",
         metavar="PATH",
@@ -98,6 +106,16 @@ def pytest_configure(config: pytest.Config) -> None:
     ):
         config.addinivalue_line("markers", f"{marker}: {description}")
 
+    config_path = cast(str | None, config.getoption("e2e_config"))
+    try:
+        config.stash[_CONFIG_KEY] = load_config(
+            config_path, course_root=_course_root(config)
+        )
+    except (OSError, ValueError, TypeError) as exc:
+        raise pytest.UsageError(
+            f"unable to load harness config {config_path!r}: {exc}"
+        ) from exc
+
     fuzz_seeds = cast(bool, config.getoption("fuzz_seeds"))
     fuzz_seed = cast(int | None, config.getoption("fuzz_seed"))
     shard = cast(Shard | None, config.getoption("shard"))
@@ -152,6 +170,9 @@ def pytest_report_header(config: pytest.Config) -> str | None:
             replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
             if prairielearn_path is not None:
                 replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
+            config_path = cast(str | None, config.getoption("e2e_config"))
+            if config_path is not None:
+                replay += f" --config {shlex.quote(config_path)}"
             if shard is not None:
                 replay += f" --shard {shard}"
             lines.extend(
@@ -333,3 +354,8 @@ def prairielearn_backend(
         tmp_path_factory.mktemp("prairielearn-core"),
         clone,
     )
+
+
+@pytest.fixture(scope="session")
+def harness_config(request: pytest.FixtureRequest) -> HarnessConfig:
+    return request.config.stash[_CONFIG_KEY]
