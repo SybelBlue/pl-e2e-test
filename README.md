@@ -11,6 +11,7 @@ The package installs the reusable `prairielearn_e2e` Python API and a single
 - `pl-e2e-test` (no command, or any pytest/harness options) runs the installed
   lifecycle pytest suite.
 - `pl-e2e-test diff` fuzzes questions selected from a Git diff.
+- `pl-e2e-test parallel` runs local shards and merges their results.
 - `pl-e2e-test add-seed` records a failing concrete variant seed.
 - `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
 - `pl-e2e-test version` prints the installed version.
@@ -72,6 +73,68 @@ uv run pl-e2e-test \
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
 zero. Question metadata with `singleVariant: true` always uses seed zero.
+
+### Local parallel runs
+
+Run multiple shards in one machine or CI job, with six concurrent processes by default:
+
+```sh
+uv run pl-e2e-test parallel --shard-count 6 run -- \
+  --question-path questions --fuzz-seeds
+
+uv run pl-e2e-test parallel --shard-count 6 --junitxml results.xml diff -- \
+  --base main --fuzz-seed 42
+```
+
+Launcher options go before the required `run` or `diff` selector; arguments after
+`--` are forwarded to that command. Normal runs remain deterministic. For
+`--fuzz-seeds` and diff runs, the launcher generates one shared master seed unless
+`--fuzz-seed` is supplied, and prints a command for replaying the run without sharding.
+
+Each shard runs in a separate Python process using the current environment and
+working directory. Terminals show Rich progress; redirected output prints completion
+lines. All shards finish before reports are merged, even when a test fails. Captured
+failure output and successful stderr are shown before the combined summary.
+Interrupting the launcher stops and reaps its children.
+
+Intermediate reports are temporary. Pass the launcher's `--junitxml` option to retain
+merged JUnit output. Forwarded `--shard`, `--shard-report`, `--junitxml`, and
+`--junit-xml` options are rejected because the launcher manages those outputs.
+Choose the course with the working directory, or `course_root` in the Python API.
+
+The same orchestration is available to Python callers:
+
+```python
+from prairielearn_e2e import run_parallel
+
+status = run_parallel(
+    ["--question-path", "questions", "--fuzz-seeds"],
+    command="run",
+    shard_count=6,
+    course_root="/path/to/course",
+    junitxml="results.xml",
+)
+```
+
+`run_parallel` returns an integer exit status, including 130 on interruption.
+Relative JUnit paths are resolved against the course root. With `junitxml=None`,
+merged output is temporary. Invalid launcher settings raise `ValueError`.
+
+Courses using `scripts/run_e2e_shards.py` can replace its invocation with
+`pl-e2e-test parallel`, move `--fuzz-seed` into the forwarded arguments, and explicitly
+pass `--fuzz-seeds` for full-suite runs to preserve the script's fuzzing behavior.
+For example:
+
+```make
+test-e2e-sharded:
+	uv run --active pl-e2e-test parallel --shard-count "$(E2E_SHARD_COUNT)" run -- \
+		$(E2E_TEST_ARGS) $(E2E_PRAIRIELEARN_ARG) --fuzz-seeds $(E2E_FUZZ_SEED_ARG) $(PYTEST_ARGS)
+
+test-e2e-fuzz-sharded:
+	uv run --active pl-e2e-test parallel --shard-count "$(E2E_SHARD_COUNT)" diff -- \
+		--base "$(E2E_DIFF_BASE)" --head "$(E2E_DIFF_HEAD)" \
+		--seed-count "$(E2E_FUZZ_SEED_COUNT)" $(E2E_FUZZ_SEED_ARG) $(E2E_PRAIRIELEARN_ARG) $(PYTEST_ARGS)
+```
 
 ### CI sharding
 

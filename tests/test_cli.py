@@ -16,7 +16,7 @@ def _stub(calls: list[Sequence[str]], result: int = 0):
     return _main
 
 
-@pytest.mark.parametrize("command", ["diff", "add-seed", "reports"])
+@pytest.mark.parametrize("command", ["diff", "add-seed", "reports", "parallel"])
 def test_dispatches_known_commands_to_their_module(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
@@ -60,7 +60,7 @@ def test_help_command_with_no_argument_prints_top_level_help(
     assert cli.main(["help"]) == 0
     out = capsys.readouterr().out
     assert "Commands:" in out
-    for command in ("diff", "add-seed", "reports", "version", "help"):
+    for command in ("diff", "add-seed", "reports", "parallel", "version", "help"):
         assert command in out
 
 

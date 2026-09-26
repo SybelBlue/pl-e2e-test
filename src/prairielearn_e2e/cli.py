@@ -6,10 +6,11 @@ import sys
 from collections.abc import Sequence
 from importlib.metadata import version
 
-from . import fuzz, regression, reporting, runner
+from . import fuzz, parallel, regression, reporting, runner
 
 _SUBCOMMANDS = {
     "diff": fuzz.main,
+    "parallel": parallel.main,
     "add-seed": regression.main,
     "reports": reporting.main,
 }
@@ -22,6 +23,7 @@ suite; any arguments (pytest options, --question-path, --seed-count, ...)
 are passed straight through to pytest.
 
 Commands:
+  parallel    run local shards and merge their results
   diff        fuzz questions changed between two Git refs
   add-seed    record a concrete regression seed for a question
   reports     merge parallel shard reports into one terminal/JUnit report

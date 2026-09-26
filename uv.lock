@@ -345,6 +345,7 @@ dependencies = [
     { name = "prairielearn" },
     { name = "pyright" },
     { name = "pytest" },
+    { name = "rich" },
     { name = "ruff" },
 ]
 
@@ -364,6 +365,7 @@ requires-dist = [
     { name = "prairielearn", git = "https://github.com/PrairieLearn/PrairieLearn.git?subdirectory=apps%2Fprairielearn%2Fpython" },
     { name = "pyright", specifier = ">=1.1.414" },
     { name = "pytest", specifier = ">=9.1" },
+    { name = "rich", specifier = ">=14" },
     { name = "ruff", specifier = ">=0.16" },
 ]
 

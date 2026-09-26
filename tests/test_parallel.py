@@ -1,0 +1,400 @@
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+from rich.console import Console
+
+from prairielearn_e2e import parallel, run_parallel
+from prairielearn_e2e.reporting import write_empty_shard_report
+from prairielearn_e2e.sharding import parse_shard
+
+
+@pytest.mark.parametrize(
+    ("command", "arguments", "expected"),
+    [
+        ("run", [], None),
+        ("run", ["--fuzz-seeds"], 123),
+        ("diff", [], 123),
+        ("run", ["--fuzz-seed=42"], 42),
+        ("diff", ["--fuzz-seed", "0"], 0),
+    ],
+)
+def test_seed_policy(
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    arguments: list[str],
+    expected: int | None,
+) -> None:
+    monkeypatch.setattr(parallel.secrets, "randbits", lambda _: 123)
+    forwarded, seed = parallel._arguments(arguments, command)
+    assert seed == expected
+    assert forwarded[: len(arguments)] == arguments
+    if expected == 123:
+        assert forwarded[-2:] == ["--fuzz-seed", "123"]
+    else:
+        assert forwarded == arguments
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "--shard",
+        "--shard=1/2",
+        "--shard-report=x",
+        "--junitxml=x",
+        "--junit-xml",
+        "--course-root=x",
+    ],
+)
+def test_rejects_owned_options(argument: str) -> None:
+    with pytest.raises(ValueError):
+        run_parallel([argument])
+
+
+@pytest.mark.parametrize("count", [0, -1, True])
+def test_invalid_count(count: int) -> None:
+    with pytest.raises(ValueError, match="positive integer"):
+        run_parallel([], shard_count=count)
+
+
+class FinishedProcess:
+    def __init__(self, status: int):
+        self.status = status
+
+    def poll(self) -> int:
+        return self.status
+
+    def wait(self, timeout: float | None = None) -> int:
+        return self.status
+
+
+@pytest.mark.parametrize("terminal", [False, True])
+@pytest.mark.parametrize("failure", ["none", "missing", "corrupt", "launch", "exit"])
+def test_orchestration_and_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, terminal: bool, failure: str
+) -> None:
+    output = io.StringIO()
+    monkeypatch.setattr(
+        parallel,
+        "Console",
+        lambda: Console(file=output, force_terminal=terminal, width=120),
+    )
+    commands: list[list[str]] = []
+    reports: list[Path] = []
+
+    def popen(command: list[str], **kwargs: Any) -> FinishedProcess:
+        commands.append(command)
+        assert kwargs["cwd"] == tmp_path
+        assert command[:3] == [sys.executable, "-m", "prairielearn_e2e"]
+        assert command[3:8] == [
+            "--question-path",
+            "questions with spaces",
+            "-m",
+            "render",
+            "--fuzz-seeds",
+        ]
+        shard = parse_shard(command[command.index("--shard") + 1])
+        report = Path(command[command.index("--shard-report") + 1])
+        reports.append(report)
+        kwargs["stdout"].write(
+            "hidden success output" if shard.index != 1 else "failure details"
+        )
+        kwargs["stdout"].flush()
+        kwargs["stderr"].write("a warning\n")
+        kwargs["stderr"].flush()
+        if shard.index == 1 and failure == "launch":
+            raise OSError("cannot start child")
+        if shard.index != 1 or failure not in {"missing", "corrupt"}:
+            write_empty_shard_report(report, shard, fuzz_seed=42)
+        elif failure == "corrupt":
+            report.write_text("invalid json")
+        return FinishedProcess(7 if failure == "exit" and shard.index == 1 else 0)
+
+    monkeypatch.setattr(parallel.subprocess, "Popen", popen)
+    result = run_parallel(
+        [
+            "--question-path",
+            "questions with spaces",
+            "-m",
+            "render",
+            "--fuzz-seeds",
+            "--fuzz-seed=42",
+        ],
+        shard_count=3,
+        course_root=tmp_path,
+        junitxml="combined.xml",
+    )
+    assert (
+        result
+        == {"none": 0, "missing": 2, "corrupt": 2, "launch": 2, "exit": 7}[failure]
+    )
+    assert len(commands) == 3
+    assert all(not path.exists() for path in reports)
+    assert "a warning" in output.getvalue()
+    assert "hidden success output" not in output.getvalue()
+    assert "Shard 3/3: passed" in output.getvalue()
+    if failure in {"none", "exit"}:
+        assert (tmp_path / "combined.xml").is_file()
+    if failure == "launch":
+        assert "cannot start child" in output.getvalue()
+    if failure == "exit":
+        assert "failure details" in output.getvalue()
+
+
+def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[Sequence[str], dict[str, Any]]] = []
+
+    def run(arguments: Sequence[str], **kwargs: Any) -> int:
+        calls.append((arguments, kwargs))
+        return 3
+
+    monkeypatch.setattr(parallel, "run_parallel", run)
+    assert (
+        parallel.main(
+            [
+                "--shard-count",
+                "2",
+                "--junitxml",
+                "out.xml",
+                "diff",
+                "--",
+                "--base",
+                "main",
+                "--fuzz-seed",
+                "4",
+            ]
+        )
+        == 3
+    )
+    assert calls == [
+        (
+            ["--base", "main", "--fuzz-seed", "4"],
+            {"command": "diff", "shard_count": 2, "junitxml": Path("out.xml")},
+        )
+    ]
+
+
+def test_real_processes_overlap_and_cleanup_on_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    original_popen = subprocess.Popen
+    processes: list[subprocess.Popen[str]] = []
+    reports: list[Path] = []
+    # Each child must observe both processes alive before it finishes. Serial
+    # execution times out and fails, without relying on a timing speedup assertion.
+    script = """
+import pathlib, sys, time
+root = pathlib.Path(sys.argv[1])
+(root / sys.argv[2]).touch()
+deadline = time.monotonic() + 10
+while len(list(root.glob('ready-*'))) != 2:
+    if time.monotonic() > deadline:
+        raise SystemExit(9)
+    time.sleep(.01)
+time.sleep(30)
+"""
+
+    def popen(command: list[str], **kwargs: Any) -> subprocess.Popen[str]:
+        reports.append(Path(command[command.index("--shard-report") + 1]))
+        process = original_popen(
+            [sys.executable, "-c", script, str(tmp_path), f"ready-{len(processes)}"],
+            **kwargs,
+        )
+        processes.append(process)
+        return process
+
+    original_sleep = parallel.time.sleep
+
+    interrupted = False
+
+    def interrupt_when_ready(seconds: float) -> None:
+        nonlocal interrupted
+        if not interrupted and len(list(tmp_path.glob("ready-*"))) == 2:
+            interrupted = True
+            assert all(process.poll() is None for process in processes)
+            raise KeyboardInterrupt
+        original_sleep(seconds)
+
+    monkeypatch.setattr(parallel.subprocess, "Popen", popen)
+    monkeypatch.setattr(parallel.time, "sleep", interrupt_when_ready)
+    assert run_parallel([], shard_count=2, course_root=tmp_path) == 130
+    assert len(processes) == 2
+    assert all(process.poll() is not None for process in processes)
+    assert all(not path.parent.exists() for path in reports)
+
+
+def test_real_shards_match_serial_replay(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    # Skip each phase before backend initialization: this exercises real discovery,
+    # seed generation, collection, execution and merging without network access.
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text(json.dumps({"uuid": "test", "type": "v3"}))
+    (question / ".question-e2e.json").write_text(
+        json.dumps(
+            {
+                "skip_methods": {
+                    phase: "fixture"
+                    for phase in ("generate", "prepare", "render", "grade")
+                }
+            }
+        )
+    )
+    arguments = [
+        "--question-path",
+        "questions",
+        "--seed-count",
+        "2",
+        "--fuzz-seeds",
+        "--fuzz-seed",
+        "42",
+    ]
+    assert (
+        run_parallel(
+            arguments, shard_count=3, course_root=tmp_path, junitxml="parallel.xml"
+        )
+        == 0
+    )
+    output = capsys.readouterr().out
+    replay = next(
+        line.removeprefix("Replay without sharding: ")
+        for line in output.splitlines()
+        if line.startswith("Replay without sharding: ")
+    )
+    assert shlex.split(replay) == [sys.executable, "-m", "prairielearn_e2e", *arguments]
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "prairielearn_e2e",
+            *arguments,
+            "--junitxml",
+            str(tmp_path / "serial.xml"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+    def cases(path: Path) -> list[str]:
+        return sorted(
+            case.attrib["name"].split("::")[-1]
+            for case in ET.parse(path).iter("testcase")
+        )
+
+    assert cases(tmp_path / "parallel.xml") == cases(tmp_path / "serial.xml")
+    assert len(cases(tmp_path / "parallel.xml")) == 8
+
+
+def test_real_no_change_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    for arguments in [
+        ["init", "-q"],
+        [
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            "initial",
+        ],
+    ]:
+        subprocess.run(
+            ["git", *arguments],
+            cwd=tmp_path,
+            check=True,
+            env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
+        )
+    assert (
+        run_parallel(
+            ["--base", "HEAD"],
+            command="diff",
+            shard_count=2,
+            course_root=tmp_path,
+            junitxml="diff.xml",
+        )
+        == 0
+    )
+    assert list(ET.parse(tmp_path / "diff.xml").iter("testcase")) == []
+
+
+def test_default_six_shards_and_merge_failure_precedence(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commands: list[list[str]] = []
+    outputs: list[Path] = []
+
+    def popen(command: list[str], **kwargs: Any) -> FinishedProcess:
+        commands.append(command)
+        report = Path(command[command.index("--shard-report") + 1])
+        write_empty_shard_report(
+            report, parse_shard(command[command.index("--shard") + 1])
+        )
+        return FinishedProcess(7)
+
+    def merge(inputs: Sequence[Path], output: Path) -> int:
+        assert len(commands) == len(inputs) == 6
+        assert all(path.is_file() for path in inputs)
+        outputs.append(output)
+        output.write_text("merged")
+        return 1
+
+    monkeypatch.setattr(parallel.subprocess, "Popen", popen)
+    monkeypatch.setattr(parallel, "merge_reports", merge)
+    assert run_parallel([], course_root=tmp_path) == 1
+    assert all(not path.exists() for path in outputs)
+
+
+def test_force_kills_child_that_ignores_termination() -> None:
+    class StubbornProcess:
+        terminated = False
+        killed = False
+        reaped = False
+
+        def poll(self) -> None:
+            return None
+
+        def terminate(self) -> None:
+            self.terminated = True
+
+        def kill(self) -> None:
+            self.killed = True
+
+        def wait(self, timeout: float | None = None) -> int:
+            if not self.killed:
+                raise subprocess.TimeoutExpired("child", timeout or 0)
+            self.reaped = True
+            return -9
+
+    process = StubbornProcess()
+    child = parallel._Child(
+        1,
+        Path("unused"),
+        io.StringIO(),
+        io.StringIO(),
+        process=cast(subprocess.Popen[str], process),
+    )
+    parallel._stop([child])
+    assert process.terminated and process.killed and process.reaped
+
+
+@pytest.mark.parametrize("arguments", [["--fuzz-seed"], ["--fuzz-seed=bad"]])
+def test_invalid_seed_is_api_value_error(arguments: list[str]) -> None:
+    with pytest.raises(ValueError):
+        run_parallel(arguments)
