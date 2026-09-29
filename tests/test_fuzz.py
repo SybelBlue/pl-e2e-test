@@ -201,6 +201,8 @@ def test_main_forwards_selected_questions_and_seed(
                 "12345",
                 "--question-path",
                 "questions/chapter/example",
+                "-m",
+                "grade",
                 "-q",
             ],
             tmp_path,
@@ -277,6 +279,8 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
             "9876",
             "--question-path",
             "questions/example",
+            "-m",
+            "grade",
         ]
     ]
     replay = next(
@@ -373,8 +377,57 @@ def test_sharded_diff_forwards_shard_report(
             "12345",
             "--question-path",
             "questions/example",
+            "-m",
+            "grade",
         ]
     ]
+
+
+@pytest.mark.parametrize(
+    "marker_arguments",
+    [
+        ["-m", "render"],
+        ["-m=render"],
+        ["-mrender"],
+    ],
+)
+def test_diff_honors_explicit_marker_selection(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    marker_arguments: list[str],
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("questions/example/server.py")],
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        fuzz,
+        "run_tests",
+        lambda arguments, *, course_root: calls.append(arguments) or 0,
+    )
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "12345",
+                *marker_arguments,
+            ]
+        )
+        == 0
+    )
+
+    assert calls[0][-len(marker_arguments) :] == marker_arguments
+    assert calls[0].count("grade") == 0
+    assert "explicit pytest marker selection" in capsys.readouterr().out
 
 
 def test_empty_sharded_diff_writes_a_successful_report(

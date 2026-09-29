@@ -62,7 +62,11 @@ uv run pl-e2e-test \
 ```
 
 The installed suite exposes separate `generate`, `prepare`, `render`, and `grade`
-pytest markers. Any remaining arguments are passed to pytest:
+pytest markers. The cumulative `grade` check generates and prepares one variant per
+seed, then tests correct, incorrect, and invalid submissions against that variant.
+Correct submissions run the complete render and file lifecycle; incorrect and invalid
+submissions stop after their test/parse/grade results have been checked for consistency.
+Any remaining arguments are passed to pytest:
 
 ```sh
 uv run pl-e2e-test \
@@ -305,6 +309,13 @@ Rules use Git's native ignore syntax and are evaluated in order, so later rules 
 negate earlier ones with `!`. A missing `pyproject.toml`, tool table, or `diffignore`
 entry means that no paths are ignored. Additional arguments are forwarded to pytest.
 
+Diff runs select only the cumulative `grade` check by default, avoiding the repeated
+generate, prepare, and render prefixes from the phase-specific checks. Pass an explicit
+pytest `-m` expression to override this selection. For example, use
+`-m 'generate or prepare or render or grade'` to restore all phase-specific checks.
+Normal, non-diff runs continue to collect all four checks by default. Replay seeds,
+regression seeds, sharding, and JUnit reporting work the same way in either mode.
+
 To migrate from `.question-e2e.diffignore`, copy its non-comment rules into the
 `diffignore` array. The former file and `--e2ediffignore` option are no longer used.
 
@@ -323,8 +334,10 @@ from prairielearn_e2e import PrairieLearnBackend, QuestionCase, QuestionHarness
 ```
 
 `QuestionHarness.run_generate`, `run_prepare`, `run_render`, and `run_grade` execute
-increasingly complete portions of the lifecycle. `run_variant` remains an alias for
-the complete grade path.
+increasingly complete portions of the lifecycle. `run_grade` validates correct,
+incorrect, and invalid submissions for one generated variant and returns the correct
+submission's `LifecycleResult`. `run_variant` remains an alias for the complete grade
+path.
 
 Pass `config=load_config(course_root=course_root)` to `QuestionHarness` to load the
 course's TOML settings, or `config=load_config("settings.toml")` for an explicit file.

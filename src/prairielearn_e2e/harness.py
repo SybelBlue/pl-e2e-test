@@ -36,6 +36,7 @@ class LifecycleResult:
 
 
 type LifecycleCheck = Literal["generate", "prepare", "render", "grade"]
+type TestType = Literal["correct", "incorrect", "invalid"]
 
 
 def _aggregate_score(data: dict[str, Any], partial_credit: bool) -> None:
@@ -104,6 +105,30 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
         raise HarnessError(
             "declared answers did not receive full credit: " + ", ".join(not_full)
         )
+
+
+def _assert_test_result(
+    test_type: TestType,
+    expected: dict[str, Any],
+    actual: dict[str, Any],
+) -> None:
+    def check_equal(name: str, expected_value: Any, actual_value: Any) -> None:
+        if expected_value != actual_value:
+            raise HarnessError(
+                f"{test_type} submission {name} mismatch: "
+                f"expected {expected_value!r}, got {actual_value!r}"
+            )
+
+    check_equal("gradable", expected["gradable"], actual["gradable"])
+    check_equal(
+        "format-error keys",
+        sorted(expected["format_errors"]),
+        sorted(actual["format_errors"]),
+    )
+    if not expected["gradable"] or not actual["gradable"]:
+        return
+    check_equal("partial scores", expected["partial_scores"], actual["partial_scores"])
+    check_equal("score", expected["score"], actual["score"])
 
 
 class QuestionHarness:
@@ -288,6 +313,68 @@ class QuestionHarness:
                     result.add(value.split(marker, 1)[1].split("?", 1)[0])
         return tuple(sorted(result))
 
+    def _run_submission_case(
+        self,
+        source: str,
+        base: dict[str, Any],
+        seed: int,
+        test_type: TestType,
+        partial_credit: bool,
+    ) -> tuple[dict[str, Any], ServerModule]:
+        python_state = random.getstate()
+        numpy_state = np.random.get_state()
+        try:
+            random.seed(seed)
+            np.random.seed(seed)
+            server = ServerModule(
+                self.question.directory / "server.py", self.question.course_root
+            )
+
+            expected = self._phase_data("test", base, test_type=test_type)
+            self._process("test", source, expected, server)
+            if expected["format_errors"]:
+                expected["gradable"] = False
+            _aggregate_score(expected, partial_credit)
+
+            actual_parse = self._phase_data(
+                "parse",
+                base,
+                raw_submitted_answers=expected["raw_submitted_answers"],
+                submitted_answers=expected["raw_submitted_answers"],
+            )
+            self._process("parse", source, actual_parse, server)
+            if actual_parse["format_errors"]:
+                actual_parse["gradable"] = False
+
+            if actual_parse["gradable"]:
+                actual = self._phase_data(
+                    "grade",
+                    base,
+                    params=actual_parse["params"],
+                    correct_answers=actual_parse["correct_answers"],
+                    submitted_answers=actual_parse["submitted_answers"],
+                    raw_submitted_answers=actual_parse["raw_submitted_answers"],
+                    format_errors=actual_parse["format_errors"],
+                    feedback=actual_parse["feedback"],
+                    gradable=actual_parse["gradable"],
+                )
+                self._process("grade", source, actual, server)
+                if actual["format_errors"]:
+                    actual["gradable"] = False
+                _aggregate_score(actual, partial_credit)
+            else:
+                actual = {
+                    **actual_parse,
+                    "partial_scores": {},
+                    "score": 0.0,
+                }
+
+            _assert_test_result(test_type, expected, actual)
+            return actual, server
+        finally:
+            random.setstate(python_state)
+            np.random.set_state(numpy_state)
+
     def _run(self, seed: int, through: LifecycleCheck) -> LifecycleResult | None:
         metadata = validate_question_metadata(
             self.question.info_path, self.question.course_root
@@ -356,41 +443,30 @@ class QuestionHarness:
             if through == "render":
                 return None
 
-            test = self._phase_data("test", base, test_type="correct")
-            self._process("test", source, test, server)
-            _aggregate_score(test, metadata.get("partialCredit", True))
-
-            parse = self._phase_data(
-                "parse",
+            partial_credit = metadata.get("partialCredit", True)
+            grade, submission_server = self._run_submission_case(
+                source,
                 base,
-                raw_submitted_answers=test["raw_submitted_answers"],
-                submitted_answers=test["raw_submitted_answers"],
-                format_errors=test["format_errors"],
-                feedback=test["feedback"],
-                gradable=test["gradable"],
+                seed,
+                "correct",
+                partial_credit,
             )
-            self._process("parse", source, parse, server)
-            if parse["format_errors"]:
-                parse["gradable"] = False
-
-            grade = self._phase_data(
-                "grade",
-                base,
-                params=parse["params"],
-                correct_answers=parse["correct_answers"],
-                submitted_answers=parse["submitted_answers"],
-                raw_submitted_answers=parse["raw_submitted_answers"],
-                format_errors=parse["format_errors"],
-                feedback=parse["feedback"],
-                gradable=parse["gradable"],
-                partial_scores=test["partial_scores"],
-                score=test["score"],
-            )
-            self._process("grade", source, grade, server)
-            if grade["format_errors"]:
-                grade["gradable"] = False
-            _aggregate_score(grade, metadata.get("partialCredit", True))
             _assert_full_credit(grade, tested_answer_names)
+
+            self._run_submission_case(
+                source,
+                base,
+                seed,
+                "incorrect",
+                partial_credit,
+            )
+            self._run_submission_case(
+                source,
+                base,
+                seed,
+                "invalid",
+                partial_credit,
+            )
 
             graded_base = {
                 **base,
@@ -412,7 +488,7 @@ class QuestionHarness:
             rendered_submission = self._render(
                 source,
                 graded_base,
-                server,
+                submission_server,
                 panel="submission",
                 show_correct=show_correct,
                 submission=submission,
@@ -424,7 +500,7 @@ class QuestionHarness:
                 file_data = self._phase_data(
                     "file", graded_base, **submission, filename=filename
                 )
-                self._process("file", source, file_data, server)
+                self._process("file", source, file_data, submission_server)
 
             return LifecycleResult(
                 seed=seed,

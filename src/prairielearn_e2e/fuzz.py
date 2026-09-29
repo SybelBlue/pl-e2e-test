@@ -194,6 +194,12 @@ def positive_integer(value: str) -> int:
     return parsed
 
 
+def has_marker_expression(arguments: Sequence[str]) -> bool:
+    """Return whether forwarded pytest arguments select markers explicitly."""
+
+    return any(argument.startswith("-m") for argument in arguments)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="pl-e2e-test diff", description=__doc__)
     parser.add_argument("--course-root", type=Path)
@@ -311,5 +317,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             flush=True,
         )
         test_arguments.extend(("--question-path", os.fspath(question_path)))
+    if has_marker_expression(pytest_args):
+        print("Using explicit pytest marker selection for diff lifecycle checks.")
+    else:
+        print(
+            "Diff lifecycle checks default to the cumulative grade test; "
+            "pass -m to override."
+        )
+        test_arguments.extend(("-m", "grade"))
     test_arguments.extend(pytest_args)
     return run_tests(test_arguments, course_root=repository_root)
