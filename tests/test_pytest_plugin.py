@@ -7,6 +7,8 @@ import pytest
 from prairielearn_e2e import pytest_plugin
 from prairielearn_e2e.sharding import Shard
 
+pytest_plugins = ("pytester",)
+
 
 class FakeConfig:
     def __init__(self, prairielearn_path: str | None) -> None:
@@ -84,3 +86,117 @@ def test_sharded_random_fuzzing_requires_shared_seed() -> None:
 
     with pytest.raises(pytest.UsageError, match="explicit shared --fuzz-seed"):
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_serial_run_emits_synthetic_failure_for_unobserved_expected_error(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_passing_seed(expected_error_audit):
+            expected_error_audit.require(
+                question="chapter/example",
+                method="grade",
+                config_path="questions/chapter/example/.question-e2e.json",
+            )
+        """
+    )
+
+    result = pytester.runpytest(
+        "-p", "prairielearn_e2e.pytest_plugin", "--junitxml=results.xml"
+    )
+
+    result.assert_outcomes(passed=1, failed=1)
+    assert "expected_error_audit[chapter/example:grade]" in result.stdout.str()
+    assert "[200%]" not in result.stdout.str()
+    junit = pytester.path / "results.xml"
+    assert "Expected upstream error was not observed" in junit.read_text()
+
+
+def test_serial_expected_error_audit_accepts_a_match(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_matching_seed(expected_error_audit):
+            group = expected_error_audit.require(
+                question="chapter/example",
+                method="grade",
+                config_path="questions/chapter/example/.question-e2e.json",
+            )
+            expected_error_audit.record_match(group)
+        """
+    )
+
+    result = pytester.runpytest("-p", "prairielearn_e2e.pytest_plugin")
+
+    result.assert_outcomes(passed=1)
+
+
+def test_runtime_match_uses_native_xfail_output(pytester: pytest.Pytester) -> None:
+    pytester.makepyfile(
+        """
+        import json
+
+        import pytest
+
+        from prairielearn_e2e.config import DEFAULT_CONFIG
+        from prairielearn_e2e.discovery import QuestionCase
+        from prairielearn_e2e.errors import HarnessError
+        from prairielearn_e2e.question_tests import _run_check
+
+        @pytest.fixture
+        def prairielearn_backend():
+            return object()
+
+        @pytest.fixture
+        def harness_config():
+            return DEFAULT_CONFIG
+
+        def test_matching_error(tmp_path, request):
+            question = tmp_path / "questions" / "example"
+            question.mkdir(parents=True)
+            (question / "info.json").write_text("{}")
+            (question / ".question-e2e.json").write_text(json.dumps({
+                "expected_errors": {
+                    "grade": [{
+                        "match": "^known failure$",
+                        "reason": "upstream issue",
+                    }],
+                },
+            }))
+
+            def fail(_harness, _seed):
+                raise HarnessError("known failure")
+
+            _run_check(
+                (QuestionCase(question, tmp_path), 0), request, "grade", fail
+            )
+        """
+    )
+
+    result = pytester.runpytest("-p", "prairielearn_e2e.pytest_plugin", "-rx")
+
+    result.assert_outcomes(xfailed=1)
+    assert "expected upstream error: upstream issue" in result.stdout.str()
+
+
+def test_serial_expected_error_audit_is_suppressed_after_a_test_failure(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_unrelated_failure(expected_error_audit):
+            expected_error_audit.require(
+                question="chapter/example",
+                method="grade",
+                config_path="questions/chapter/example/.question-e2e.json",
+            )
+            assert False
+        """
+    )
+
+    result = pytester.runpytest("-p", "prairielearn_e2e.pytest_plugin")
+
+    result.assert_outcomes(failed=1)
+    assert "Expected upstream error was not observed" not in result.stdout.str()

@@ -7,6 +7,7 @@ import pytest
 from prairielearn_e2e import QuestionCase, discover_questions
 from prairielearn_e2e.discovery import (
     E2EConfig,
+    ExpectedError,
     load_e2e_config,
     variant_seeds,
 )
@@ -104,6 +105,40 @@ def test_question_local_e2e_config_skips_individual_methods(tmp_path: Path) -> N
     assert case.e2e_skip_reason("render") is None
 
 
+def test_question_local_e2e_config_loads_expected_error_alternatives(
+    tmp_path: Path,
+) -> None:
+    question = _question(tmp_path, "example")
+    config_path = question / ".question-e2e.json"
+    config_path.write_text(
+        """{
+          "expected_errors": {
+            "grade": [
+              {
+                "type": "prairielearn_e2e.errors.HarnessError",
+                "reason": "upstream issue 1"
+              },
+              {
+                "match": "arctan2",
+                "reason": "upstream issue 2"
+              }
+            ]
+          }
+        }""",
+        encoding="utf-8",
+    )
+    case = QuestionCase(question, tmp_path)
+
+    assert case.e2e_expected_errors("grade") == (
+        ExpectedError(
+            reason="upstream issue 1",
+            exception_type="prairielearn_e2e.errors.HarnessError",
+        ),
+        ExpectedError(reason="upstream issue 2", match="arctan2"),
+    )
+    assert case.e2e_expected_errors("render") == ()
+
+
 @pytest.mark.parametrize(
     ("config", "expected"),
     [
@@ -162,6 +197,57 @@ def test_question_local_regression_seeds_are_isolated(tmp_path: Path) -> None:
             "unknown skip methods: grading",
         ),
         ('{"skip_methods":{"grade":""}}', "must be a non-empty string"),
+        ('{"expected_errors":[]}', "expected_errors must be an object"),
+        (
+            '{"expected_errors":{"grading":[]}}',
+            "unknown expected-error methods: grading",
+        ),
+        (
+            '{"expected_errors":{"grade":[]}}',
+            "must be a non-empty array",
+        ),
+        (
+            '{"skip_methods":{"grade":"blocked"},"expected_errors":{"grade":[{}]}}',
+            "both skipped and expected to fail: grade",
+        ),
+        (
+            '{"expected_errors":{"grade":[[]]}}',
+            "must be an object",
+        ),
+        (
+            (
+                '{"expected_errors":{"grade":[{"type":"builtins.TypeError",'
+                '"match":"x","reason":"issue","extra":true}]}}'
+            ),
+            "unknown keys: extra",
+        ),
+        (
+            '{"expected_errors":{"grade":[{"type":"builtins.TypeError","match":"x"}]}}',
+            "missing key: reason",
+        ),
+        (
+            (
+                '{"expected_errors":{"grade":[{"type":"builtins.TypeError",'
+                '"match":"x","reason":"issue"}]}}'
+            ),
+            "exactly one of type or match",
+        ),
+        (
+            '{"expected_errors":{"grade":[{"reason":"issue"}]}}',
+            "exactly one of type or match",
+        ),
+        (
+            '{"expected_errors":{"grade":[{"type":"TypeError","reason":"issue"}]}}',
+            "fully qualified exception type",
+        ),
+        (
+            '{"expected_errors":{"grade":[{"match":"[","reason":"issue"}]}}',
+            "not a valid regular expression",
+        ),
+        (
+            '{"expected_errors":{"grade":[{"match":"x","reason":""}]}}',
+            "reason must be a non-empty string",
+        ),
         ('{"regression_seeds":{}}', "regression_seeds must be an array"),
         ('{"regression_seeds":[true]}', r"regression_seeds\[0\] must be an integer"),
         ('{"regression_seeds":["1"]}', r"regression_seeds\[0\] must be an integer"),

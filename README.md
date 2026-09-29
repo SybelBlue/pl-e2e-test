@@ -252,14 +252,22 @@ Use `--config path/to/settings.toml` to select another TOML file with the same
 
 ### Question-local configuration
 
-Store saved concrete seeds and narrow phase skips in `.question-e2e.json` beside the
-question's `info.json`:
+Store saved concrete seeds, narrow phase skips, and expected upstream errors in
+`.question-e2e.json` beside the question's `info.json`:
 
 ```json
 {
   "regression_seeds": [1843927501],
   "skip_methods": {
     "grade": "Temporarily blocked by an upstream issue"
+  },
+  "expected_errors": {
+    "render": [
+      {
+        "match": "^render: known upstream failure$",
+        "reason": "https://github.com/PrairieLearn/PrairieLearn/issues/12345"
+      }
+    ]
   }
 }
 ```
@@ -267,6 +275,21 @@ question's `info.json`:
 Saved regression seeds run before newly generated seeds. Skips require a nonempty
 reason and may name only `generate`, `prepare`, `render`, or `grade`. Manual-grading
 questions automatically skip only the grade check.
+
+Prefer `expected_errors` to a skip when the lifecycle can run far enough to expose a
+known upstream defect. Each rule requires a human-readable reason or issue URL and
+exactly one matcher: either `type`, containing a fully qualified exception type, or
+`match`, containing a Python regular expression searched against the exception message.
+A matching exception is reported as `XFAIL`; a different exception fails normally,
+while seeds that do not raise an exception pass normally. A method may not be both
+skipped and expected to fail.
+
+Rules under one method are alternatives. At least one rule must match across the selected
+seeds for that question and method, or an otherwise-successful run fails an audit asking
+you to remove or update the stale expectation. Parallel runs perform this audit after
+merging all shards. Because one upstream error can prevent later code from running,
+obsolete individual alternatives cannot be detected while another alternative still
+matches.
 
 Record the concrete seed shown in a failing pytest case with:
 

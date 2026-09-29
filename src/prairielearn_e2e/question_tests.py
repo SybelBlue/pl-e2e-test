@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import cast
 
 import pytest
 
 from .backend import PrairieLearnBackend
 from .discovery import LifecycleMethod, QuestionCase
 from .errors import UnsupportedQuestion
+from .expected_errors import ExpectedErrorAudit
 from .harness import QuestionHarness
 
 type LifecycleCheck = Callable[[QuestionHarness, int], object]
@@ -26,6 +28,18 @@ def _run_check(
     assert question is not None
     if reason := question.e2e_skip_reason(method):
         pytest.skip(reason)
+    expected_errors = question.e2e_expected_errors(method)
+    audit: ExpectedErrorAudit | None = None
+    group = None
+    if expected_errors:
+        audit = cast(
+            ExpectedErrorAudit, request.getfixturevalue("expected_error_audit")
+        )
+        group = audit.require(
+            question=question.qid,
+            method=method,
+            config_path=str(question.e2e_config_path),
+        )
     backend: PrairieLearnBackend = request.getfixturevalue("prairielearn_backend")
     try:
         check(
@@ -36,6 +50,19 @@ def _run_check(
         )
     except UnsupportedQuestion as exc:
         pytest.skip(str(exc))
+    except Exception as exc:
+        matching_rule = next(
+            (rule for rule in expected_errors if rule.matches(exc)), None
+        )
+        if matching_rule is None:
+            raise
+        assert audit is not None and group is not None
+        audit.record_match(group)
+        exception_type = type(exc)
+        qualified_type = f"{exception_type.__module__}.{exception_type.__qualname__}"
+        pytest.xfail(
+            f"expected upstream error: {matching_rule.reason} [{qualified_type}: {exc}]"
+        )
 
 
 @pytest.mark.generate

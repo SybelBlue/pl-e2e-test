@@ -60,10 +60,19 @@ def _write_report(
     *,
     exit_status: int = 0,
     fuzz_seed: int | None = 12345,
+    expected_error: tuple[str, str, str] | None = None,
+    expected_error_matched: bool = False,
 ) -> None:
     recorder = ShardReportRecorder(path, shard, fuzz_seed)
     recorder.set_collection(full, selected)
     recorder.reports.extend(reports)
+    if expected_error is not None:
+        question, method, config_path = expected_error
+        group = recorder.expected_error_audit.require(
+            question=question, method=method, config_path=config_path
+        )
+        if expected_error_matched:
+            recorder.expected_error_audit.record_match(group)
     recorder.write(exit_status)
 
 
@@ -185,6 +194,100 @@ def test_merge_preserves_setup_teardown_and_xfail_semantics(tmp_path: Path) -> N
     assert suite.attrib["skipped"] == "1"
 
 
+def test_merge_audits_expected_errors_across_shards(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    full = ["passing-seed", "failing-seed"]
+    expected = ("chapter/example", "grade", "questions/example/.question-e2e.json")
+    first = tmp_path / "one.pl-e2e-report.json"
+    second = tmp_path / "two.pl-e2e-report.json"
+    _write_report(
+        first,
+        Shard(1, 2),
+        full,
+        [full[0]],
+        _complete(full[0]),
+        expected_error=expected,
+    )
+    _write_report(
+        second,
+        Shard(2, 2),
+        full,
+        [full[1]],
+        [
+            _phase(full[1], "setup", "passed"),
+            _phase(
+                full[1],
+                "call",
+                "skipped",
+                wasxfail="expected upstream error: issue [builtins.TypeError: known]",
+            ),
+            _phase(full[1], "teardown", "passed"),
+        ],
+        expected_error=expected,
+        expected_error_matched=True,
+    )
+    junit = tmp_path / "combined.xml"
+
+    assert merge_reports([first, second], junit) == 0
+
+    output = capsys.readouterr().out
+    assert "1 passed, 1 xfailed" in output
+    skipped = ET.parse(junit).getroot().find("testsuite/testcase/skipped")
+    assert skipped is not None
+    assert skipped.attrib["message"].startswith("expected upstream error:")
+
+
+def test_merge_fails_when_expected_error_is_never_observed(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "only.pl-e2e-report.json"
+    expected = ("chapter/example", "grade", "questions/example/.question-e2e.json")
+    _write_report(
+        report,
+        Shard(1, 1),
+        ["passing-seed"],
+        ["passing-seed"],
+        _complete("passing-seed"),
+        expected_error=expected,
+    )
+    junit = tmp_path / "combined.xml"
+
+    assert merge_reports([report], junit) == 1
+
+    output = capsys.readouterr().out
+    assert "Expected upstream error was not observed" in output
+    suite = ET.parse(junit).getroot().find("testsuite")
+    assert suite is not None
+    assert suite.attrib["failures"] == "1"
+    audit_case = suite.findall("testcase")[-1]
+    assert "expected_error_audit" in audit_case.attrib["name"]
+
+
+def test_merge_suppresses_missing_expected_error_after_ordinary_failure(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    report = tmp_path / "only.pl-e2e-report.json"
+    _write_report(
+        report,
+        Shard(1, 1),
+        ["failed-seed"],
+        ["failed-seed"],
+        _complete("failed-seed", "failed"),
+        exit_status=1,
+        expected_error=(
+            "chapter/example",
+            "grade",
+            "questions/example/.question-e2e.json",
+        ),
+    )
+
+    assert merge_reports([report], tmp_path / "combined.xml") == 1
+
+    output = capsys.readouterr().out
+    assert "Expected upstream error was not observed" not in output
+
+
 def test_merge_includes_collection_interruptions_and_warnings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -284,3 +387,14 @@ def test_merge_command_reports_corrupt_and_unsupported_json(
     )
     assert main([str(unsupported)]) == 2
     assert "unsupported report schema" in capsys.readouterr().err
+
+
+def test_merge_rejects_invalid_expected_error_audit(tmp_path: Path) -> None:
+    report = tmp_path / "only.pl-e2e-report.json"
+    _write_report(report, Shard(1, 1), ["test"], ["test"], _complete("test"))
+    payload = json.loads(report.read_text(encoding="utf-8"))
+    payload["expected_error_audit"]["matched"] = ["unknown::grade"]
+    report.write_text(json.dumps(payload), encoding="utf-8")
+
+    with pytest.raises(ReportError, match="matched unknown expected-error group"):
+        merge_reports([report], tmp_path / "combined.xml")

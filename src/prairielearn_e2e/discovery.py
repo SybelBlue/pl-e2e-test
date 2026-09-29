@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import random
+import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
@@ -23,24 +24,48 @@ LIFECYCLE_METHODS: frozenset[str] = frozenset(
 
 
 @dataclass(frozen=True, slots=True)
+class ExpectedError:
+    """One acceptable exception signature for a lifecycle method."""
+
+    reason: str
+    exception_type: str | None = None
+    match: str | None = None
+
+    def matches(self, exception: Exception) -> bool:
+        if self.exception_type is not None:
+            exception_type = type(exception)
+            qualified_type = (
+                f"{exception_type.__module__}.{exception_type.__qualname__}"
+            )
+            return self.exception_type == qualified_type
+        assert self.match is not None
+        return re.search(self.match, str(exception)) is not None
+
+
+@dataclass(frozen=True, slots=True)
 class E2EConfig:
     """Question-local end-to-end test configuration."""
 
     skip_methods: dict[str, str]
     regression_seeds: tuple[int, ...]
+    expected_errors: dict[str, tuple[ExpectedError, ...]] = field(default_factory=dict)
 
 
 def load_e2e_config(config_path: Path) -> E2EConfig:
     """Load and validate a question-local E2E configuration file."""
 
     if not config_path.is_file():
-        return E2EConfig(skip_methods={}, regression_seeds=())
+        return E2EConfig(skip_methods={}, regression_seeds=(), expected_errors={})
 
     config = load_json(config_path)
     if not isinstance(config, dict):
         raise HarnessError(f"{config_path}: top-level JSON value must be an object")
 
-    if unknown_keys := set(config) - {"regression_seeds", "skip_methods"}:
+    if unknown_keys := set(config) - {
+        "expected_errors",
+        "regression_seeds",
+        "skip_methods",
+    }:
         raise HarnessError(
             f"{config_path}: unknown keys: {', '.join(sorted(unknown_keys))}"
         )
@@ -61,6 +86,80 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
                 f"{config_path}: skip reason for {method!r} must be a non-empty string"
             )
         validated_skip_methods[method] = reason.strip()
+
+    expected_errors = config.get("expected_errors", {})
+    if not isinstance(expected_errors, dict):
+        raise HarnessError(f"{config_path}: expected_errors must be an object")
+    if unknown_methods := set(expected_errors) - LIFECYCLE_METHODS:
+        raise HarnessError(
+            f"{config_path}: unknown expected-error methods: "
+            f"{', '.join(sorted(unknown_methods))}"
+        )
+    if conflicts := set(expected_errors) & set(validated_skip_methods):
+        raise HarnessError(
+            f"{config_path}: methods cannot be both skipped and expected to fail: "
+            f"{', '.join(sorted(conflicts))}"
+        )
+
+    validated_expected_errors: dict[str, tuple[ExpectedError, ...]] = {}
+    allowed_rule_keys = {"type", "match", "reason"}
+    for method, rules in expected_errors.items():
+        context = f"{config_path}: expected_errors[{method!r}]"
+        if not isinstance(rules, list) or not rules:
+            raise HarnessError(f"{context} must be a non-empty array")
+        validated_rules: list[ExpectedError] = []
+        for index, rule in enumerate(rules):
+            rule_context = f"{context}[{index}]"
+            if not isinstance(rule, dict):
+                raise HarnessError(f"{rule_context} must be an object")
+            if unknown_rule_keys := set(rule) - allowed_rule_keys:
+                raise HarnessError(
+                    f"{rule_context} has unknown keys: "
+                    f"{', '.join(sorted(unknown_rule_keys))}"
+                )
+            if "reason" not in rule:
+                raise HarnessError(f"{rule_context} is missing key: reason")
+            has_type = "type" in rule
+            has_match = "match" in rule
+            if has_type == has_match:
+                raise HarnessError(
+                    f"{rule_context} must contain exactly one of type or match"
+                )
+            exception_type = rule.get("type")
+            match = rule.get("match")
+            reason = rule["reason"]
+            if has_type:
+                if not isinstance(exception_type, str):
+                    raise HarnessError(
+                        f"{rule_context}.type must be a fully qualified exception type"
+                    )
+                type_parts = exception_type.strip().split(".")
+                if len(type_parts) < 2 or not all(
+                    part.isidentifier() for part in type_parts
+                ):
+                    raise HarnessError(
+                        f"{rule_context}.type must be a fully qualified exception type"
+                    )
+                exception_type = exception_type.strip()
+            else:
+                if not isinstance(match, str) or not match:
+                    raise HarnessError(
+                        f"{rule_context}.match must be a non-empty string"
+                    )
+                try:
+                    re.compile(match)
+                except re.error as exc:
+                    raise HarnessError(
+                        f"{rule_context}.match is not a valid regular expression: {exc}"
+                    ) from exc
+            if not isinstance(reason, str) or not reason.strip():
+                raise HarnessError(f"{rule_context}.reason must be a non-empty string")
+            validated_rules.append(
+                ExpectedError(
+                    reason=reason.strip(), exception_type=exception_type, match=match
+                )
+            )
+        validated_expected_errors[method] = tuple(validated_rules)
 
     regression_seeds = config.get("regression_seeds", [])
     if not isinstance(regression_seeds, list):
@@ -88,6 +187,7 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
     return E2EConfig(
         skip_methods=validated_skip_methods,
         regression_seeds=tuple(validated_regression_seeds),
+        expected_errors=validated_expected_errors,
     )
 
 
@@ -125,6 +225,9 @@ class QuestionCase:
 
     def e2e_skip_reason(self, method: LifecycleMethod) -> str | None:
         return self.e2e_config().skip_methods.get(method)
+
+    def e2e_expected_errors(self, method: LifecycleMethod) -> tuple[ExpectedError, ...]:
+        return self.e2e_config().expected_errors.get(method, ())
 
     def unvalidated_metadata(self) -> dict[str, Any]:
         value = load_json(self.info_path)

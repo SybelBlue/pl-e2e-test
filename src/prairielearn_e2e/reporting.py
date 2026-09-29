@@ -20,9 +20,11 @@ from typing import Any
 
 import pytest
 
+from .discovery import LIFECYCLE_METHODS
+from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .sharding import Shard
 
-REPORT_SCHEMA_VERSION = 1
+REPORT_SCHEMA_VERSION = 2
 REPORT_GLOB = "*.pl-e2e-report.json"
 
 
@@ -109,6 +111,7 @@ class ShardReportRecorder:
     internal_errors: list[str] = field(default_factory=list)
     interrupted: list[str] = field(default_factory=list)
     intentionally_empty: bool = False
+    expected_error_audit: ExpectedErrorAudit = field(default_factory=ExpectedErrorAudit)
 
     def set_collection(
         self, full_nodeids: Sequence[str], selected_nodeids: Sequence[str]
@@ -142,6 +145,7 @@ class ShardReportRecorder:
             "warnings": self.warnings,
             "internal_errors": self.internal_errors,
             "interrupted": self.interrupted,
+            "expected_error_audit": self.expected_error_audit.payload(),
         }
 
     def write(self, exit_status: int) -> None:
@@ -337,6 +341,64 @@ def _phases_by_nodeid(
         if len(whens) != len(set(whens)):
             raise ReportError(f"duplicate test phase for {nodeid}")
     return phases
+
+
+def _expected_error_audit(
+    reports: Sequence[dict[str, Any]],
+) -> tuple[ExpectedErrorGroup, ...]:
+    required: dict[str, ExpectedErrorGroup] = {}
+    matched: set[str] = set()
+    for report in reports:
+        path = report.get("_path", "report")
+        audit = _expect_dict(
+            report.get("expected_error_audit"), f"{path}: expected_error_audit"
+        )
+        if set(audit) != {"required", "matched"}:
+            raise ReportError(f"{path}: expected_error_audit is invalid")
+        report_required: set[str] = set()
+        for index, raw_group in enumerate(
+            _expect_list(
+                audit.get("required"), f"{path}: expected_error_audit.required"
+            )
+        ):
+            context = f"{path}: expected_error_audit.required[{index}]"
+            group = _expect_dict(raw_group, context)
+            if set(group) != {"id", "question", "method", "config_path"} or not all(
+                isinstance(group.get(key), str) and group[key]
+                for key in ("id", "question", "method", "config_path")
+            ):
+                raise ReportError(f"{context} is invalid")
+            descriptor = ExpectedErrorGroup(
+                group["id"], group["question"], group["method"], group["config_path"]
+            )
+            if descriptor.group_id != f"{descriptor.question}::{descriptor.method}":
+                raise ReportError(f"{context} id does not match question and method")
+            if descriptor.method not in LIFECYCLE_METHODS:
+                raise ReportError(f"{context} method is invalid")
+            existing = required.setdefault(descriptor.group_id, descriptor)
+            if existing != descriptor:
+                raise ReportError(
+                    f"{path}: conflicting expected-error group {descriptor.group_id!r}"
+                )
+            if descriptor.group_id in report_required:
+                raise ReportError(
+                    f"{path}: duplicate expected-error group {descriptor.group_id!r}"
+                )
+            report_required.add(descriptor.group_id)
+        matched_values = _string_list(
+            audit.get("matched"), f"{path}: expected_error_audit.matched"
+        )
+        if len(matched_values) != len(set(matched_values)):
+            raise ReportError(
+                f"{path}: expected_error_audit.matched contains duplicates"
+            )
+        report_matched = set(matched_values)
+        if unknown := report_matched - report_required:
+            raise ReportError(
+                f"{path}: matched unknown expected-error group {min(unknown)!r}"
+            )
+        matched.update(report_matched)
+    return tuple(required[group_id] for group_id in sorted(set(required) - matched))
 
 
 def _sections(phases: Iterable[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
@@ -639,11 +701,30 @@ def merge_reports(inputs: Sequence[Path], junitxml: Path) -> int:
         raise ReportError(f"unable to replace {junitxml}: {exc}") from exc
     reports = [_load_report(path) for path in report_paths]
     full_nodeids = _validate_reports(reports)
+    missing_expected_errors = _expected_error_audit(reports)
     phases = _phases_by_nodeid(reports)
     results = [_item_result(nodeid, phases.get(nodeid, ())) for nodeid in full_nodeids]
     results.extend(
         _session_errors(reports, {result.nodeid: result for result in results})
     )
+    if not any(result.outcome in {"failed", "error"} for result in results):
+        results.extend(
+            ItemResult(
+                nodeid=(
+                    "prairielearn_e2e::expected_error_audit"
+                    f"[{group.question}:{group.method}]"
+                ),
+                outcome="failed",
+                duration=0.0,
+                detail=(
+                    f"Expected upstream error was not observed for {group.question} "
+                    f"during {group.method}; all selected cases passed. "
+                    f"Remove or update expected_errors in {group.config_path}."
+                ),
+                sections=(),
+            )
+            for group in missing_expected_errors
+        )
     warnings = sorted(
         {
             str(warning.get("message", ""))

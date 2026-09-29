@@ -39,6 +39,12 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+  "generate: question generate-phase lifecycle checks",
+  "prepare: question prepare-phase lifecycle checks",
+  "render: question render-phase lifecycle checks",
+  "grade: question grading lifecycle checks",
+]
 
 [tool.pyright]
 include = ["src/prairielearn_e2e", "tests"]

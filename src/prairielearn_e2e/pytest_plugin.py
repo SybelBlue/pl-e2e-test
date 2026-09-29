@@ -5,8 +5,9 @@ from __future__ import annotations
 import secrets
 import shlex
 import sys
+import time
 import warnings
-from collections.abc import Hashable
+from collections.abc import Generator, Hashable
 from pathlib import Path
 from typing import Any, cast
 
@@ -16,12 +17,14 @@ from .backend import PrairieLearnBackend
 from .config import HarnessConfig, load_config
 from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
+from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
 _REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
 _EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
+_EXPECTED_ERROR_AUDIT_KEY: pytest.StashKey[ExpectedErrorAudit] = pytest.StashKey()
 _active_recorder: ShardReportRecorder | None = None
 
 
@@ -98,6 +101,9 @@ def _course_root(config: pytest.Config) -> Path:
 def pytest_configure(config: pytest.Config) -> None:
     global _active_recorder
 
+    expected_error_audit = ExpectedErrorAudit()
+    config.stash[_EXPECTED_ERROR_AUDIT_KEY] = expected_error_audit
+
     for marker, description in (
         ("generate", "question generate-phase lifecycle checks"),
         ("prepare", "question prepare-phase lifecycle checks"),
@@ -140,6 +146,7 @@ def pytest_configure(config: pytest.Config) -> None:
         recorder = ShardReportRecorder(
             path=report_path, shard=cast(Shard, shard), fuzz_seed=fuzz_seed
         )
+        recorder.expected_error_audit = expected_error_audit
         config.stash[_REPORTER_KEY] = recorder
         _active_recorder = recorder
 
@@ -279,6 +286,44 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
         _active_recorder.reports.append(serialize_pytest_report(report))
 
 
+def _missing_expected_error_report(group: ExpectedErrorGroup) -> pytest.TestReport:
+    now = time.time()
+    return pytest.TestReport(
+        nodeid=(
+            f"prairielearn_e2e::expected_error_audit[{group.question}:{group.method}]"
+        ),
+        location=(group.config_path, None, f"expected error audit: {group.method}"),
+        keywords={},
+        outcome="failed",
+        longrepr=(
+            f"Expected upstream error was not observed for {group.question} during "
+            f"{group.method}; all selected cases passed. Remove or update "
+            f"expected_errors in {group.config_path}."
+        ),
+        when="call",
+        duration=0.0,
+        start=now,
+        stop=now,
+    )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtestloop(session: pytest.Session) -> Generator[None, object, object]:
+    result = yield
+    shard = cast(Shard | None, session.config.getoption("shard"))
+    if shard is not None or session.testsfailed:
+        return result
+    audit = session.config.stash[_EXPECTED_ERROR_AUDIT_KEY]
+    missing = audit.missing()
+    session.testscollected += len(missing)
+    for group in missing:
+        session.config.hook.pytest_runtest_logreport(
+            report=_missing_expected_error_report(group)
+        )
+        session.testsfailed += 1
+    return result
+
+
 def pytest_collectreport(report: pytest.CollectReport) -> None:
     if _active_recorder is not None and report.failed:
         _active_recorder.collection_errors.append(serialize_pytest_report(report))
@@ -359,3 +404,8 @@ def prairielearn_backend(
 @pytest.fixture(scope="session")
 def harness_config(request: pytest.FixtureRequest) -> HarnessConfig:
     return request.config.stash[_CONFIG_KEY]
+
+
+@pytest.fixture(scope="session")
+def expected_error_audit(request: pytest.FixtureRequest) -> ExpectedErrorAudit:
+    return request.config.stash[_EXPECTED_ERROR_AUDIT_KEY]
