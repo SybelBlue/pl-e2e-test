@@ -82,12 +82,133 @@ def test_editable_field_mutation_is_accepted() -> None:
     validate_mutations(before, data, "parse")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize(
-    "value", [{1, 2}, (1, 2), {1: "bad key"}, math.nan, math.inf, 2**64]
-)
-def test_non_json_and_out_of_range_values_are_rejected(value: object) -> None:
+def test_json_boundary_normalizes_nested_tuples_in_place() -> None:
     data = valid_data("generate")
-    data["params"] = {"bad": value}
+    data["params"] = {"outer": ([1], [{"inner": (2, 3)}])}
+    original = data
 
-    with pytest.raises(HarnessError, match="not PrairieLearn JSON serializable"):
+    validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+    assert data is original
+    assert data["params"] == {"outer": [[1], [{"inner": [2, 3]}]]}
+
+
+def test_json_boundary_normalizes_supported_object_keys() -> None:
+    data = valid_data("grade")
+    data["partial_scores"] = {
+        "drawing": {
+            "feedback": {
+                "matches": {2: "integer", 2.5: "float", True: "bool", None: "none"}
+            }
+        }
+    }
+
+    validate_serializable(data, "grade")  # type: ignore[arg-type]
+
+    assert data["partial_scores"] == {
+        "drawing": {
+            "feedback": {
+                "matches": {
+                    "2": "integer",
+                    "2.5": "float",
+                    "true": "bool",
+                    "null": "none",
+                }
+            }
+        }
+    }
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected"),
+    [
+        ({1: "integer", "1": "string"}, "string"),
+        ({"1": "string", 1: "integer"}, "integer"),
+    ],
+)
+def test_json_boundary_key_collisions_keep_last_serialized_value(
+    keys: dict[object, str], expected: str
+) -> None:
+    data = valid_data("generate")
+    data["params"] = {"keys": keys}
+
+    validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+    assert data["params"] == {"keys": {"1": expected}}
+
+
+@pytest.mark.parametrize("value", [{1, 2}, object()])
+def test_unsupported_values_report_their_path_and_leave_data_unchanged(
+    value: object,
+) -> None:
+    data = valid_data("generate")
+    data["params"] = {"nested": {"bad": value}}
+    original_params = data["params"]
+
+    with pytest.raises(
+        HarnessError,
+        match=r"data\['params'\]\['nested'\]\['bad'\]",
+    ):
+        validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+    assert data["params"] is original_params
+    assert data["params"]["nested"]["bad"] is value  # type: ignore[index]
+
+
+def test_unsupported_object_key_reports_its_path() -> None:
+    data = valid_data("generate")
+    data["params"] = {"nested": {(1, 2): "bad"}}
+
+    with pytest.raises(
+        HarnessError,
+        match=r"data\['params'\]\['nested'\] object key \(1, 2\)",
+    ):
+        validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [math.nan, math.inf, -math.inf])
+def test_non_finite_values_report_their_path(value: float) -> None:
+    data = valid_data("generate")
+    data["params"] = {"nested": {"bad": value}}
+
+    with pytest.raises(
+        HarnessError,
+        match=r"data\['params'\]\['nested'\]\['bad'\]",
+    ):
+        validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+
+def test_safe_integer_boundaries_are_accepted_in_values_and_keys() -> None:
+    safe_min = -(2**53) + 1
+    safe_max = 2**53 - 1
+    data = valid_data("generate")
+    data["params"] = {
+        "values": (safe_min, safe_max),
+        "keys": {safe_min: "minimum", safe_max: "maximum"},
+    }
+
+    validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+    assert data["params"] == {
+        "values": [safe_min, safe_max],
+        "keys": {str(safe_min): "minimum", str(safe_max): "maximum"},
+    }
+
+
+@pytest.mark.parametrize(
+    ("params", "path"),
+    [
+        ({"bad": 2**53}, r"data\['params'\]\['bad'\]"),
+        ({"bad": -(2**53)}, r"data\['params'\]\['bad'\]"),
+        ({"bad": (0, 2**53)}, r"data\['params'\]\['bad'\]\[1\]"),
+        ({2**53: "bad"}, r"data\['params'\] object key"),
+    ],
+)
+def test_out_of_range_integers_report_their_path(
+    params: dict[object, object], path: str
+) -> None:
+    data = valid_data("generate")
+    data["params"] = params
+
+    with pytest.raises(HarnessError, match=path):
         validate_serializable(data, "generate")  # type: ignore[arg-type]

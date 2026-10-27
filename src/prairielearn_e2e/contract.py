@@ -164,34 +164,116 @@ def validate_mutations(
             raise HarnessError(f"{phase}: data[{name!r}] was illegally modified")
 
 
-def validate_serializable(data: dict[str, Any], phase: Phase) -> None:
-    def check_json(value: Any, path: str) -> None:
-        if value is None or isinstance(value, (str, bool, int)):
-            return
-        if isinstance(value, float):
-            if not math.isfinite(value):
-                raise TypeError(f"{path} contains NaN or infinity")
-            return
-        if isinstance(value, list):
-            for index, item in enumerate(value):
-                check_json(item, f"{path}[{index}]")
-            return
+_JSON_ERRORS = (TypeError, ValueError, OverflowError, RecursionError)
+
+
+def _validate_integer_limits(
+    value: Any, path: str, active_containers: set[int]
+) -> None:
+    """Apply PrairieLearn's integer limit to every JSON-supported container."""
+
+    if isinstance(value, int):
+        try:
+            assert_all_integers_within_limits(value)
+        except ValueError as exc:
+            raise ValueError(f"{path} contains oversized integer: {value}") from exc
+        return
+
+    if not isinstance(value, (dict, list, tuple)):
+        return
+
+    container_id = id(value)
+    if container_id in active_containers:
+        return
+    active_containers.add(container_id)
+    try:
         if isinstance(value, dict):
             for key, item in value.items():
-                if not isinstance(key, str):
-                    raise TypeError(f"{path} has a non-string object key")
-                check_json(item, f"{path}[{key!r}]")
-            return
-        raise TypeError(f"{path} contains {type(value).__name__}, which is not JSON")
+                if isinstance(key, int):
+                    _validate_integer_limits(
+                        key, f"{path} object key {key!r}", active_containers
+                    )
+                _validate_integer_limits(item, f"{path}[{key!r}]", active_containers)
+        else:
+            for index, item in enumerate(value):
+                _validate_integer_limits(item, f"{path}[{index}]", active_containers)
+    finally:
+        active_containers.remove(container_id)
+
+
+def _json_fails(value: Any) -> bool:
+    try:
+        json.dumps(value, allow_nan=False)
+    except _JSON_ERRORS:
+        return True
+    return False
+
+
+def _json_failure_path(value: Any, path: str, active_containers: set[int]) -> str:
+    """Locate an encoder failure after json.dumps has already rejected the value."""
+
+    if not isinstance(value, (dict, list, tuple)):
+        return path
+
+    container_id = id(value)
+    if container_id in active_containers:
+        return path
+    active_containers.add(container_id)
+    try:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if _json_fails({key: None}):
+                    return f"{path} object key {key!r}"
+                if _json_fails(item):
+                    return _json_failure_path(
+                        item, f"{path}[{key!r}]", active_containers
+                    )
+        else:
+            for index, item in enumerate(value):
+                if _json_fails(item):
+                    return _json_failure_path(
+                        item, f"{path}[{index}]", active_containers
+                    )
+    finally:
+        active_containers.remove(container_id)
+    return path
+
+
+def validate_serializable(data: dict[str, Any], phase: Phase) -> None:
+    """Validate and normalize data at PrairieLearn's Python-to-JSON boundary."""
 
     try:
-        check_json(data, "data")
-        assert_all_integers_within_limits(data)
-        json.dumps(data, allow_nan=False)
-    except (TypeError, ValueError) as exc:
+        _validate_integer_limits(data, "data", set())
+    except ValueError as exc:
         raise HarnessError(
             f"{phase}: data is not PrairieLearn JSON serializable: {exc}"
         ) from exc
+
+    try:
+        encoded = json.dumps(data, allow_nan=False)
+    except _JSON_ERRORS as exc:
+        try:
+            path = _json_failure_path(data, "data", set())
+        except RecursionError:
+            path = "data"
+        raise HarnessError(
+            f"{phase}: data is not PrairieLearn JSON serializable: {path}: {exc}"
+        ) from exc
+
+    try:
+        normalized = json.loads(encoded)
+    except _JSON_ERRORS as exc:
+        raise HarnessError(
+            f"{phase}: data is not PrairieLearn JSON serializable: data: {exc}"
+        ) from exc
+    if not isinstance(normalized, dict):
+        raise HarnessError(
+            f"{phase}: data is not PrairieLearn JSON serializable: "
+            "data did not normalize to an object"
+        )
+
+    data.clear()
+    data.update(normalized)
 
 
 def snapshot(data: dict[str, Any], phase: Phase) -> dict[str, Any]:

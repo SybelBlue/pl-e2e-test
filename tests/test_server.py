@@ -30,6 +30,23 @@ def test_wrong_field_mutation_is_rejected(tmp_path: Path) -> None:
         server.invoke("generate", valid_data("generate"))  # type: ignore[arg-type]
 
 
+def test_lifecycle_data_is_normalized_after_hook(tmp_path: Path) -> None:
+    server = _server(
+        tmp_path,
+        "def generate(data):\n"
+        "    data['params']['state'] = ([1], [2])\n"
+        "    data['params']['matches'] = {0: True}\n",
+    )
+    data = valid_data("generate")
+
+    server.invoke("generate", data)  # type: ignore[arg-type]
+
+    assert data["params"] == {
+        "state": [[1], [2]],
+        "matches": {"0": True},
+    }
+
+
 def test_non_in_place_return_is_rejected(tmp_path: Path) -> None:
     server = _server(tmp_path, "def prepare(data):\n    return {}\n")
     with pytest.raises(HarnessError, match="mutate data in place"):

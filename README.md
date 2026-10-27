@@ -251,6 +251,22 @@ Use `--config path/to/settings.toml` to select another TOML file with the same
 `[tool.pl-e2e-test]` table. This works with normal runs, `diff`, and arguments after
 `parallel run` or `parallel diff`. Explicit paths are relative to the working directory.
 
+### Lifecycle JSON boundary
+
+PrairieLearn crosses a JSON boundary after processing the elements in a lifecycle phase
+and again after calling the question's `server.py` hook. The harness mirrors those
+boundaries. It first checks the in-process result for legal field mutations, then
+serializes and deserializes `data`; the normalized result is what the next hook or phase
+receives.
+
+This accepts the same Python values as PrairieLearn's JSON encoder rather than requiring
+literal JSON-domain Python types. For example, tuples normalize to arrays (Python lists),
+and supported non-string object keys such as numeric drawing IDs normalize to strings.
+This conversion can be lossy: if two keys normalize to the same string, the last key in
+serialized order wins, matching PrairieLearn's boundary. Unsupported objects, non-finite
+floats, and integers outside JavaScript's safe range are rejected with the failing data
+path.
+
 ### Correct submissions for custom elements
 
 The grade check uses PrairieLearn's `test` lifecycle to obtain a deterministic correct
@@ -266,11 +282,11 @@ For every gradable `answers-name`, the correct test case must provide:
   more compound input keys prefixed with `answers-name-`; and
 - `data["partial_scores"][answers_name]["score"] = 1`.
 
-Raw values must be JSON-serializable and have the same browser transport shape that the
-element's `parse` hook expects. Structured widgets commonly serialize their state as a
-JSON string. The hook must derive its output only from deterministic variant state such
-as `params` and `correct_answers`, mutate `data` in place, and return `None`. The normal
-phase mutation and strict JSON checks still apply.
+Raw values must survive PrairieLearn's JSON boundary and have the same browser transport
+shape that the element's `parse` hook expects. Structured widgets commonly serialize
+their state as a JSON string. The hook must derive its output only from deterministic
+variant state such as `params` and `correct_answers`, mutate `data` in place, and return
+`None`. The normal phase mutation checks and JSON-boundary normalization still apply.
 
 For example, a question can supply the correct state for a drag-and-drop element with:
 
@@ -300,9 +316,9 @@ non-null under its child key or produce a non-null value under its declared pare
 answer. This also supports elements that normalize `answer-input` into `answer`.
 
 This contract keeps element-specific synthesis with the element or question that owns
-the data. Once PrairieLearn's `pl-matching` state is JSON-compatible, its existing
-namespaced test fields require no harness adapter. A question using `pl-sketch` without
-an element-owned solution can supply its deterministic
+the data. PrairieLearn's tuple-based `pl-matching` state normalizes to arrays at the JSON
+boundary, and its existing namespaced test fields require no harness adapter. A question
+using `pl-sketch` without an element-owned solution can supply its deterministic
 `answers-name-sketchresponse-submission` payload in `server.py`. A course-owned
 drag-and-drop element such as `pl-faded-parsons` can implement one reusable element
 test hook that serializes its prepared correct tray and blank state.
