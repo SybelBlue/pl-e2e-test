@@ -68,6 +68,52 @@ def _aggregate_score(data: dict[str, Any], partial_credit: bool) -> None:
         )
 
 
+def _associated_answer_name(raw_name: str, answer_names: tuple[str, ...]) -> str | None:
+    if raw_name in answer_names:
+        return raw_name
+    return max(
+        (
+            answer_name
+            for answer_name in answer_names
+            if raw_name.startswith(f"{answer_name}-")
+        ),
+        key=len,
+        default=None,
+    )
+
+
+def _assert_test_submission_coverage(
+    data: dict[str, Any], answer_names: tuple[str, ...]
+) -> None:
+    raw_submitted_answers = data["raw_submitted_answers"]
+    missing: list[str] = []
+    for name in answer_names:
+        has_raw_submission = any(
+            _associated_answer_name(raw_name, answer_names) == name
+            and raw_value is not None
+            for raw_name, raw_value in raw_submitted_answers.items()
+        )
+        partial_score = data["partial_scores"].get(name)
+        score = partial_score.get("score") if isinstance(partial_score, dict) else None
+        has_full_partial_score = (
+            isinstance(score, (int, float))
+            and not isinstance(score, bool)
+            and float(score) == 1
+        )
+        if not has_raw_submission or not has_full_partial_score:
+            missing.append(name)
+
+    if missing:
+        raise HarnessError(
+            "correct test phase did not provide complete submissions for: "
+            + ", ".join(missing)
+            + ". Implement test(element_html, data) in the owning element or "
+            "test(data) in question server.py; populate raw_submitted_answers "
+            "with the answer name or namespaced child keys and set "
+            "partial_scores[answer_name].score to 1"
+        )
+
+
 def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> None:
     if data["format_errors"]:
         raise HarnessError(
@@ -79,15 +125,20 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
         raise HarnessError(
             f"correct submission received score {data['score']!r}, expected 1"
         )
-    unparsed = [
-        name
-        for name in answer_names
-        if name not in data["submitted_answers"]
-        or data["submitted_answers"][name] is None
-    ]
+    submitted_answers = data["submitted_answers"]
+    unparsed: list[str] = []
+    for raw_name in data["raw_submitted_answers"]:
+        if submitted_answers.get(raw_name) is not None:
+            continue
+        parent_name = _associated_answer_name(raw_name, answer_names)
+        parent_parsed = (
+            parent_name is not None and submitted_answers.get(parent_name) is not None
+        )
+        if not parent_parsed:
+            unparsed.append(raw_name)
     if unparsed:
         raise HarnessError(
-            "declared answers did not parse successfully: " + ", ".join(unparsed)
+            "raw submission fields did not parse successfully: " + ", ".join(unparsed)
         )
     missing = [name for name in answer_names if name not in data["partial_scores"]]
     if missing:
@@ -359,6 +410,7 @@ class QuestionHarness:
             test = self._phase_data("test", base, test_type="correct")
             self._process("test", source, test, server)
             _aggregate_score(test, metadata.get("partialCredit", True))
+            _assert_test_submission_coverage(test, tested_answer_names)
 
             parse = self._phase_data(
                 "parse",

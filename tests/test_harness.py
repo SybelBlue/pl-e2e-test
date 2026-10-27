@@ -5,8 +5,9 @@ from typing import Any, cast
 
 import pytest
 
-from prairielearn_e2e import PrairieLearnBackend, QuestionHarness
+from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase
+from prairielearn_e2e.errors import HarnessError
 
 
 class RecordingBackend:
@@ -21,6 +22,53 @@ class RecordingBackend:
 
     def unresolved_elements(self, html: str) -> set[str]:
         return set()
+
+
+class ElementOwnedAnswerBackend(RecordingBackend):
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "test":
+            data["raw_submitted_answers"]["diagram"] = '{"nodes":[1,2]}'
+            data["partial_scores"]["diagram"] = {"score": 1}
+        return result
+
+
+class CompoundAnswerBackend(RecordingBackend):
+    def __init__(self, *, null_child_after_parse: bool = False) -> None:
+        super().__init__()
+        self.null_child_after_parse = null_child_after_parse
+
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "test":
+            data["raw_submitted_answers"].update(
+                {
+                    "match-dropdown-0": "a",
+                    "match-dropdown-1": "b",
+                }
+            )
+            data["partial_scores"]["match"] = {"score": 1}
+        elif phase == "parse" and self.null_child_after_parse:
+            data["submitted_answers"]["match-dropdown-1"] = None
+        return result
+
+
+class ParentNormalizedAnswerBackend(RecordingBackend):
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "test":
+            data["raw_submitted_answers"]["ordering-input"] = '[{"id":"a"}]'
+            data["partial_scores"]["ordering"] = {"score": 1}
+        elif phase == "parse":
+            data["submitted_answers"].pop("ordering-input")
+            data["submitted_answers"]["ordering"] = [{"id": "a"}]
+        return result
 
 
 def _harness(tmp_path: Path) -> tuple[QuestionHarness, RecordingBackend]:
@@ -44,6 +92,26 @@ def _harness(tmp_path: Path) -> tuple[QuestionHarness, RecordingBackend]:
         course_root=tmp_path,
     )
     return harness, backend
+
+
+def _answer_harness(
+    tmp_path: Path,
+    backend: RecordingBackend,
+    *,
+    html: str,
+    server_source: str = "",
+    selector: str,
+) -> QuestionHarness:
+    harness, _ = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(html, encoding="utf-8")
+    (harness.question.directory / "server.py").write_text(
+        server_source, encoding="utf-8"
+    )
+    return QuestionHarness(
+        harness.question,
+        cast(PrairieLearnBackend, backend),
+        config=HarnessConfig(element_solution_answer_selectors=(selector,)),
+    )
 
 
 @pytest.mark.parametrize(
@@ -72,9 +140,6 @@ def test_grade_check_reaches_grading_hooks(tmp_path: Path) -> None:
 
 
 def test_custom_config_applies_to_render_and_grade(tmp_path: Path) -> None:
-    from prairielearn_e2e import HarnessConfig
-    from prairielearn_e2e.errors import HarnessError
-
     harness, backend = _harness(tmp_path)
     (harness.question.directory / "question.html").write_text(
         '<custom-display answers-name="display"></custom-display>'
@@ -98,3 +163,159 @@ def test_custom_config_applies_to_render_and_grade(tmp_path: Path) -> None:
     )
     configured.run_render(0)
     assert configured.run_grade(0).score == 1
+
+
+def test_element_owned_answer_supplies_submission_without_correct_answer(
+    tmp_path: Path,
+) -> None:
+    backend = ElementOwnedAnswerBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.raw_submitted_answers == {"diagram": '{"nodes":[1,2]}'}
+    assert result.submitted_answers == result.raw_submitted_answers
+    assert result.partial_scores == {"diagram": {"score": 1}}
+
+
+def test_question_test_hook_round_trips_structured_submission(tmp_path: Path) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        RecordingBackend(),
+        html='<custom-drag answers-name="ordering"></custom-drag>',
+        selector="custom-drag",
+        server_source=(
+            "import json\n"
+            "def generate(data):\n"
+            '    data["params"]["correct_order"] = ["alpha", "beta"]\n'
+            "def test(data):\n"
+            '    state = {"solution": data["params"]["correct_order"], "starter": []}\n'
+            '    data["raw_submitted_answers"]["ordering"] = json.dumps(state)\n'
+            '    data["partial_scores"]["ordering"] = {"score": 1}\n'
+            "def parse(data):\n"
+            '    data["submitted_answers"]["ordering"] = json.loads(\n'
+            '        data["raw_submitted_answers"]["ordering"]\n'
+            "    )\n"
+            "def grade(data):\n"
+            '    expected = {"solution": data["params"]["correct_order"], "starter": []}\n'
+            '    score = int(data["submitted_answers"]["ordering"] == expected)\n'
+            '    data["partial_scores"]["ordering"] = {"score": score}\n'
+        ),
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.submitted_answers["ordering"] == {
+        "solution": ["alpha", "beta"],
+        "starter": [],
+    }
+    assert result.score == 1
+
+
+def test_missing_test_submission_fails_before_parse_with_instructions(
+    tmp_path: Path,
+) -> None:
+    backend = RecordingBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+        server_source="def parse(data):\n    raise RuntimeError('parse reached')\n",
+    )
+
+    with pytest.raises(HarnessError) as exc_info:
+        harness.run_grade(0)
+
+    message = str(exc_info.value)
+    assert "complete submissions for: diagram" in message
+    assert "test(element_html, data)" in message
+    assert "test(data) in question server.py" in message
+    assert "parse" not in backend.phases
+
+
+@pytest.mark.parametrize(
+    "test_body",
+    [
+        '    data["partial_scores"]["diagram"] = {"score": 1}\n',
+        '    data["raw_submitted_answers"]["diagram"] = "{}"\n',
+        (
+            '    data["raw_submitted_answers"]["diagram"] = None\n'
+            '    data["partial_scores"]["diagram"] = {"score": 1}\n'
+        ),
+        (
+            '    data["raw_submitted_answers"]["diagram"] = "{}"\n'
+            '    data["partial_scores"]["diagram"] = {"score": 0}\n'
+        ),
+    ],
+)
+def test_correct_test_requires_non_null_raw_value_and_full_parent_score(
+    tmp_path: Path, test_body: str
+) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        RecordingBackend(),
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+        server_source="def test(data):\n" + test_body,
+    )
+
+    with pytest.raises(
+        HarnessError,
+        match="correct test phase did not provide complete submissions for: diagram",
+    ):
+        harness.run_grade(0)
+
+
+def test_compound_answer_uses_parsed_children_and_parent_partial_score(
+    tmp_path: Path,
+) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        CompoundAnswerBackend(),
+        html='<custom-match answers-name="match"></custom-match>',
+        selector="custom-match",
+    )
+
+    result = harness.run_grade(0)
+
+    assert "match" not in result.submitted_answers
+    assert result.submitted_answers == {
+        "match-dropdown-0": "a",
+        "match-dropdown-1": "b",
+    }
+    assert result.partial_scores == {"match": {"score": 1}}
+
+
+def test_compound_answer_rejects_unparsed_child(tmp_path: Path) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        CompoundAnswerBackend(null_child_after_parse=True),
+        html='<custom-match answers-name="match"></custom-match>',
+        selector="custom-match",
+    )
+
+    with pytest.raises(
+        HarnessError,
+        match="raw submission fields did not parse successfully: match-dropdown-1",
+    ):
+        harness.run_grade(0)
+
+
+def test_namespaced_raw_value_can_parse_into_declared_parent(tmp_path: Path) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        ParentNormalizedAnswerBackend(),
+        html='<custom-order answers-name="ordering"></custom-order>',
+        selector="custom-order",
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.raw_submitted_answers == {"ordering-input": '[{"id":"a"}]'}
+    assert result.submitted_answers == {"ordering": [{"id": "a"}]}

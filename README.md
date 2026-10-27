@@ -242,13 +242,70 @@ nonGradableSelectors = ['pl-sketch[read-only="true"]', 'pl-sketch[read-only="1"]
 ```
 
 These are the defaults. `elementSolutionSelectors` identifies elements that provide
-solutions without a `correct_answers` entry. `nonGradableSelectors` excludes
-display-only answers from grading checks. Each supplied list replaces its default;
-omitted settings keep their defaults, and `[]` disables a list.
+solutions without a `correct_answers` entry. It only relaxes that entry requirement;
+it does not generate a test submission. `nonGradableSelectors` excludes display-only
+answers from grading checks. Each supplied list replaces its default; omitted settings
+keep their defaults, and `[]` disables a list.
 
 Use `--config path/to/settings.toml` to select another TOML file with the same
 `[tool.pl-e2e-test]` table. This works with normal runs, `diff`, and arguments after
 `parallel run` or `parallel diff`. Explicit paths are relative to the working directory.
+
+### Correct submissions for custom elements
+
+The grade check uses PrairieLearn's `test` lifecycle to obtain a deterministic correct
+submission. PrairieLearn first calls `test(element_html, data)` on the elements in the
+question, then the harness calls `test(data)` in the question's `server.py`. A reusable
+course element should normally implement the element hook. The question hook can fill
+in a submission when the correct state is question-specific or when a custom element
+does not provide one itself.
+
+For every gradable `answers-name`, the correct test case must provide:
+
+- a non-null value in `data["raw_submitted_answers"]` under the answer name, or one or
+  more compound input keys prefixed with `answers-name-`; and
+- `data["partial_scores"][answers_name]["score"] = 1`.
+
+Raw values must be JSON-serializable and have the same browser transport shape that the
+element's `parse` hook expects. Structured widgets commonly serialize their state as a
+JSON string. The hook must derive its output only from deterministic variant state such
+as `params` and `correct_answers`, mutate `data` in place, and return `None`. The normal
+phase mutation and strict JSON checks still apply.
+
+For example, a question can supply the correct state for a drag-and-drop element with:
+
+```python
+import json
+
+
+def test(data):
+    if data["test_type"] != "correct":
+        return
+
+    answers_name = "ordering"
+    state = {
+        "solution": data["params"]["correct_order"],
+        "starter": [],
+    }
+    data["raw_submitted_answers"][answers_name] = json.dumps(state)
+    data["partial_scores"][answers_name] = {"score": 1}
+```
+
+Compound elements keep the declared answer name as their grading identity while using
+namespaced child fields for browser inputs. For example, an element with
+`answers-name="match"` may test and parse `match-dropdown-0` and `match-dropdown-1`,
+then store its score in `partial_scores["match"]`; it does not need to invent a
+`submitted_answers["match"]` value. After parsing, every raw field must either remain
+non-null under its child key or produce a non-null value under its declared parent
+answer. This also supports elements that normalize `answer-input` into `answer`.
+
+This contract keeps element-specific synthesis with the element or question that owns
+the data. Once PrairieLearn's `pl-matching` state is JSON-compatible, its existing
+namespaced test fields require no harness adapter. A question using `pl-sketch` without
+an element-owned solution can supply its deterministic
+`answers-name-sketchresponse-submission` payload in `server.py`. A course-owned
+drag-and-drop element such as `pl-faded-parsons` can implement one reusable element
+test hook that serializes its prepared correct tray and blank state.
 
 ### Question-local configuration
 
