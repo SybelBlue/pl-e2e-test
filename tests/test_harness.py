@@ -25,6 +25,10 @@ class RecordingBackend:
 
 
 class ElementOwnedAnswerBackend(RecordingBackend):
+    def __init__(self, *, null_after_parse: bool = False) -> None:
+        super().__init__()
+        self.null_after_parse = null_after_parse
+
     def process(
         self, phase: Phase, html: str, data: dict[str, Any]
     ) -> tuple[str | None, set[str]]:
@@ -32,6 +36,27 @@ class ElementOwnedAnswerBackend(RecordingBackend):
         if phase == "test":
             data["raw_submitted_answers"]["diagram"] = '{"nodes":[1,2]}'
             data["partial_scores"]["diagram"] = {"score": 1}
+        elif phase == "parse" and self.null_after_parse:
+            data["submitted_answers"]["diagram"] = None
+        return result
+
+
+class UnassociatedFileFieldBackend(RecordingBackend):
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "test":
+            data["raw_submitted_answers"].update(
+                {
+                    "diagram": '{"nodes":[1,2]}',
+                    "_file_transport_token": '[{"name":"notes.txt"}]',
+                }
+            )
+            data["partial_scores"]["diagram"] = {"score": 1}
+        elif phase == "parse":
+            data["submitted_answers"].pop("_file_transport_token")
+            data["submitted_answers"]["_files"] = [{"name": "notes.txt"}]
         return result
 
 
@@ -181,6 +206,44 @@ def test_element_owned_answer_supplies_submission_without_correct_answer(
     assert result.raw_submitted_answers == {"diagram": '{"nodes":[1,2]}'}
     assert result.submitted_answers == result.raw_submitted_answers
     assert result.partial_scores == {"diagram": {"score": 1}}
+
+
+def test_unassociated_raw_file_field_does_not_require_submitted_answer(
+    tmp_path: Path,
+) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        UnassociatedFileFieldBackend(),
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.raw_submitted_answers == {
+        "diagram": '{"nodes":[1,2]}',
+        "_file_transport_token": '[{"name":"notes.txt"}]',
+    }
+    assert result.submitted_answers == {
+        "diagram": '{"nodes":[1,2]}',
+        "_files": [{"name": "notes.txt"}],
+    }
+    assert result.partial_scores == {"diagram": {"score": 1}}
+
+
+def test_direct_answer_rejects_unparsed_value(tmp_path: Path) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        ElementOwnedAnswerBackend(null_after_parse=True),
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+    )
+
+    with pytest.raises(
+        HarnessError,
+        match="raw submission fields did not parse successfully: diagram",
+    ):
+        harness.run_grade(0)
 
 
 def test_question_test_hook_round_trips_structured_submission(tmp_path: Path) -> None:

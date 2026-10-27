@@ -128,13 +128,13 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
     submitted_answers = data["submitted_answers"]
     unparsed: list[str] = []
     for raw_name in data["raw_submitted_answers"]:
-        if submitted_answers.get(raw_name) is not None:
-            continue
         parent_name = _associated_answer_name(raw_name, answer_names)
-        parent_parsed = (
-            parent_name is not None and submitted_answers.get(parent_name) is not None
-        )
-        if not parent_parsed:
+        if parent_name is None:
+            continue
+        if (
+            submitted_answers.get(raw_name) is None
+            and submitted_answers.get(parent_name) is None
+        ):
             unparsed.append(raw_name)
     if unparsed:
         raise HarnessError(

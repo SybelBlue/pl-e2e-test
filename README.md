@@ -311,9 +311,12 @@ Compound elements keep the declared answer name as their grading identity while 
 namespaced child fields for browser inputs. For example, an element with
 `answers-name="match"` may test and parse `match-dropdown-0` and `match-dropdown-1`,
 then store its score in `partial_scores["match"]`; it does not need to invent a
-`submitted_answers["match"]` value. After parsing, every raw field must either remain
-non-null under its child key or produce a non-null value under its declared parent
-answer. This also supports elements that normalize `answer-input` into `answer`.
+`submitted_answers["match"]` value. After parsing, every raw field associated with a
+declared gradable answer must either remain non-null under its child key or produce a
+non-null value under its declared parent answer. This also supports elements that
+normalize `answer-input` into `answer`. Unassociated transport fields from file-producing
+elements may instead be consumed into `submitted_answers["_files"]`; they are not answer
+parse-coverage obligations.
 
 This contract keeps element-specific synthesis with the element or question that owns
 the data. PrairieLearn's tuple-based `pl-matching` state normalizes to arrays at the JSON
