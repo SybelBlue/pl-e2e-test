@@ -62,6 +62,9 @@ def prepare_release_repository(
         """#!/usr/bin/env bash
 set -euo pipefail
 printf '%s\\n' "$*" >> "${FAKE_UV_LOG}"
+if [[ -n "${FAKE_UV_FAIL_ON:-}" && "$*" == "${FAKE_UV_FAIL_ON}" ]]; then
+  exit 1
+fi
 if [[ "${1:-}" == version && "${2:-}" == --short ]]; then
   printf '%s\\n' "${FAKE_CURRENT_VERSION}"
 fi
@@ -109,6 +112,13 @@ def test_publish_version_can_tag_an_unpushed_prebumped_commit(tmp_path: Path):
         == release_commit
     )
     assert "version 0.4.0" not in uv_log.read_text().splitlines()
+    assert uv_log.read_text().splitlines()[1:3] == [
+        "python install 3.13",
+        "sync --locked --python 3.13",
+    ]
+    assert "run --python 3.13 python scripts/smoke_dist.py" in (
+        uv_log.read_text().splitlines()
+    )
     assert "Published v0.4.0" in result.stdout
 
 
@@ -132,3 +142,28 @@ def test_publish_version_rejects_pushed_prebumped_commit(tmp_path: Path):
 
     assert result.returncode == 1
     assert "prebumped-version bypass requires an unpushed commit" in result.stderr
+
+
+def test_publish_version_does_not_tag_when_locked_sync_fails(tmp_path: Path):
+    repository, remote, environment, uv_log = prepare_release_repository(tmp_path)
+    release_commit = git("rev-parse", "HEAD", cwd=repository)
+    environment["FAKE_UV_FAIL_ON"] = "sync --locked --python 3.13"
+
+    result = publish(repository, environment, allow_prebumped=True)
+
+    assert result.returncode == 1
+    assert git("rev-parse", "HEAD", cwd=repository) == release_commit
+    assert (
+        run(
+            "git",
+            "--git-dir",
+            str(remote),
+            "rev-parse",
+            "--verify",
+            "refs/tags/v0.4.0",
+            cwd=tmp_path,
+            check=False,
+        ).returncode
+        != 0
+    )
+    assert uv_log.read_text().splitlines()[-1] == "sync --locked --python 3.13"

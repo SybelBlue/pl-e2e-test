@@ -1,6 +1,9 @@
 name: Publish to PyPI
 run-name: Publish ${{ inputs.release_tag || github.ref_name }} to PyPI (${{ inputs.runner || 'github-hosted' }})
 
+env:
+  PYTHON_VERSION: "3.13"
+
 on:
   push:
     tags:
@@ -56,8 +59,8 @@ jobs:
 
       - name: Install Python and dependencies
         run: |
-          uv python install
-          uv sync --locked
+          uv python install "$PYTHON_VERSION"
+          uv sync --locked --python "$PYTHON_VERSION"
 
       - name: Test
         run: make test

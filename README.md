@@ -456,7 +456,8 @@ environment. From a clean branch, run:
 make publish-version VERSION=0.2.0
 ```
 
-This runs the full checks, updates `pyproject.toml` and `uv.lock`, builds the
+This installs Python 3.13, performs the same locked dependency sync used in CI, runs
+the full checks, updates `pyproject.toml` and `uv.lock`, builds and smoke-tests the
 distributions, creates a release commit and annotated `v0.2.0` tag, and atomically
 pushes the branch and tag. The tag starts the workflow on `ubuntu-latest`; the workflow
 rechecks the tag/version match, tests, builds, generates attestations, and publishes

@@ -5,6 +5,7 @@ set -euo pipefail
 version="${1:-}"
 remote="${2:-origin}"
 uv_command="${UV:-uv}"
+python_version="${PYTHON_VERSION:-3.13}"
 allow_prebumped_version="${ALLOW_PREBUMPED_VERSION:-0}"
 version_pattern='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)((a|b|rc)(0|[1-9][0-9]*))?$'
 
@@ -183,10 +184,12 @@ if [[ "${use_prebumped_version}" == true ]]; then
   fi
 fi
 
-"${uv_command}" run pytest
-"${uv_command}" run pyright
-"${uv_command}" run ruff check .
-"${uv_command}" run ruff format --check .
+"${uv_command}" python install "${python_version}"
+"${uv_command}" sync --locked --python "${python_version}"
+"${uv_command}" run --python "${python_version}" pytest
+"${uv_command}" run --python "${python_version}" pyright
+"${uv_command}" run --python "${python_version}" ruff check .
+"${uv_command}" run --python "${python_version}" ruff format --check .
 
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "The checks modified the working tree; refusing to include those changes in the release." >&2
@@ -197,6 +200,7 @@ if [[ "${use_prebumped_version}" == false ]]; then
   "${uv_command}" version "${version}"
 fi
 "${uv_command}" build --no-sources
+"${uv_command}" run --python "${python_version}" python scripts/smoke_dist.py
 
 git diff --check
 if [[ "${use_prebumped_version}" == false ]]; then
