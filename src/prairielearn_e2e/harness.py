@@ -75,7 +75,7 @@ def _associated_answer_name(raw_name: str, answer_names: tuple[str, ...]) -> str
         (
             answer_name
             for answer_name in answer_names
-            if raw_name.startswith(f"{answer_name}-")
+            if raw_name.startswith((f"{answer_name}-", f"{answer_name}."))
         ),
         key=len,
         default=None,

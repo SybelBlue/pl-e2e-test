@@ -8,6 +8,7 @@ import pytest
 from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase
 from prairielearn_e2e.errors import HarnessError
+from prairielearn_e2e.harness import _associated_answer_name
 
 
 class RecordingBackend:
@@ -93,6 +94,20 @@ class ParentNormalizedAnswerBackend(RecordingBackend):
         elif phase == "parse":
             data["submitted_answers"].pop("ordering-input")
             data["submitted_answers"]["ordering"] = [{"id": "a"}]
+        return result
+
+
+class DotNormalizedAnswerBackend(RecordingBackend):
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "test":
+            data["raw_submitted_answers"]["average.main"] = '{"solution":[]}'
+            data["partial_scores"]["average"] = {"score": 1}
+        elif phase == "parse":
+            data["submitted_answers"].pop("average.main")
+            data["submitted_answers"]["average"] = "def average(values): ..."
         return result
 
 
@@ -382,3 +397,38 @@ def test_namespaced_raw_value_can_parse_into_declared_parent(tmp_path: Path) -> 
 
     assert result.raw_submitted_answers == {"ordering-input": '[{"id":"a"}]'}
     assert result.submitted_answers == {"ordering": [{"id": "a"}]}
+
+
+def test_dot_namespaced_raw_value_can_parse_into_declared_parent(
+    tmp_path: Path,
+) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        DotNormalizedAnswerBackend(),
+        html='<pl-faded-parsons answers-name="average"></pl-faded-parsons>',
+        selector="pl-faded-parsons",
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.raw_submitted_answers == {"average.main": '{"solution":[]}'}
+    assert "average" not in result.raw_submitted_answers
+    assert result.submitted_answers == {"average": "def average(values): ..."}
+
+
+@pytest.mark.parametrize(
+    ("raw_name", "answer_names", "expected"),
+    [
+        ("average", ("average",), "average"),
+        ("match-dropdown-0", ("match",), "match"),
+        ("average.main", ("average",), "average"),
+        ("average.main", ("average", "average.main"), "average.main"),
+        ("average.main-value", ("average", "average.main"), "average.main"),
+        ("average_main", ("average",), None),
+        ("averageish", ("average",), None),
+    ],
+)
+def test_raw_answer_association_uses_supported_namespace_boundaries(
+    raw_name: str, answer_names: tuple[str, ...], expected: str | None
+) -> None:
+    assert _associated_answer_name(raw_name, answer_names) == expected

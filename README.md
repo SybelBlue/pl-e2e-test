@@ -279,7 +279,7 @@ does not provide one itself.
 For every gradable `answers-name`, the correct test case must provide:
 
 - a non-null value in `data["raw_submitted_answers"]` under the answer name, or one or
-  more compound input keys prefixed with `answers-name-`; and
+  more compound input keys prefixed with `answers-name-` or `answers-name.`; and
 - `data["partial_scores"][answers_name]["score"] = 1`.
 
 Raw values must survive PrairieLearn's JSON boundary and have the same browser transport
@@ -308,11 +308,12 @@ def test(data):
 ```
 
 Compound elements keep the declared answer name as their grading identity while using
-namespaced child fields for browser inputs. For example, an element with
-`answers-name="match"` may test and parse `match-dropdown-0` and `match-dropdown-1`,
-then store its score in `partial_scores["match"]`; it does not need to invent a
-`submitted_answers["match"]` value. After parsing, every raw field associated with a
-declared gradable answer must either remain non-null under its child key or produce a
+namespaced child fields for browser inputs. Hyphen and dot namespace boundaries are
+supported. For example, an element with `answers-name="match"` may test and parse
+`match-dropdown-0` and `match-dropdown-1`, while `answers-name="average"` may use
+`average.main`. The element stores its score under the declared answer name and does not
+need to invent a direct raw value for it. After parsing, every raw field associated with
+a declared gradable answer must either remain non-null under its child key or produce a
 non-null value under its declared parent answer. This also supports elements that
 normalize `answer-input` into `answer`. Unassociated transport fields from file-producing
 elements may instead be consumed into `submitted_answers["_files"]`; they are not answer
