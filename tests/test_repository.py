@@ -181,6 +181,7 @@ def test_persistent_runtime_reuses_an_explicit_local_source(
     assert first == second
     assert first.python_path == managed.runtime_path / "python"
     assert git_backend.runtime_archives == [(selected, source.commit)]
+    assert git_backend.archive_lazy_fetches == [(True, False)]
     assert git_backend.fetches == []
 
 
@@ -220,7 +221,7 @@ def test_local_runtime_override_never_fetches_or_marks_managed_cache(
 
     assert runtime.elements_path.is_dir()
     assert git_backend.fetches == []
-    assert git_backend.archive_lazy_fetches == [(True, True)]
+    assert git_backend.archive_lazy_fetches == [(True, False)]
     assert managed.runtime_ready_commits() == frozenset()
     assert not managed.runtime_metadata_path.exists()
 
@@ -447,7 +448,7 @@ def test_explicit_repository_accepts_worktrees_and_bare_repositories(
 
     assert (elements / "pl-example/info.json").is_file()
     assert git_backend.fetches == []
-    assert git_backend.archive_lazy_fetches == [(False, True)]
+    assert git_backend.archive_lazy_fetches == [(False, False)]
 
 
 def test_explicit_repository_missing_commit_fails_without_fetch(

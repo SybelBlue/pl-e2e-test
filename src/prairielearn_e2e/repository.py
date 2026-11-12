@@ -446,7 +446,11 @@ class PrairieLearnRepository:
                 if include_python
                 else self._git.archive_elements
             )
-            return archive_method(repository, self.source.commit, allow_lazy_fetch=True)
+            return archive_method(
+                repository,
+                self.source.commit,
+                allow_lazy_fetch=managed_cache,
+            )
         except _GitError as exc:
             if not managed_cache:
                 raise HarnessError(
