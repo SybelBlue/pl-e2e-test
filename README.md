@@ -248,6 +248,9 @@ Add `--refresh` to resolve the configured moving selector and verify remote acce
 The table distinguishes fully hydrated runtime revisions from legacy element-only cache
 entries. Standard cache environment settings such as `XDG_CACHE_HOME` can relocate the
 managed cache; CI systems can persist that directory between runs if desired.
+Cache use refreshes each repository or hydrated runtime's last-use timestamp. Whenever
+the managed cache is used, unlocked items that have been idle for more than 30 days are
+removed automatically across all configured PrairieLearn sources.
 
 Remove all managed bare repositories and hydrated runtime revisions with:
 

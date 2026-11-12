@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import tarfile
 import tempfile
@@ -33,7 +34,8 @@ from ._git import (
 from .errors import HarnessError
 
 _CACHE_LOCK_TIMEOUT_SECONDS = 120
-_RUNTIME_CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+_CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+_CACHE_KEY = re.compile(r"[0-9a-f]{64}")
 _RUNTIME_SOURCE_FILENAME = ".source.json"
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
 _Result = TypeVar("_Result")
@@ -290,7 +292,9 @@ class PrairieLearnRepository:
             repository.parent.mkdir(parents=True, exist_ok=True)
             with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
                 self._ensure_cached_commit(repository)
-                return operation(repository)
+                result = operation(repository)
+                self._maintain_repository_cache(repository)
+                return result
         except Timeout as exc:
             raise HarnessError(
                 f"Timed out after {_CACHE_LOCK_TIMEOUT_SECONDS} seconds waiting for "
@@ -350,6 +354,20 @@ class PrairieLearnRepository:
             lambda: os.utime(current),
             lambda: self._record_runtime_source(current.parent),
             lambda: self._prune_stale_runtimes(current),
+            lambda: self._prune_stale_repositories(None),
+        ):
+            try:
+                operation()
+            except OSError:
+                pass
+
+    def _maintain_repository_cache(self, current: Path) -> None:
+        """Best-effort recency and pruning bookkeeping for bare repositories."""
+
+        for operation in (
+            lambda: os.utime(current),
+            lambda: self._prune_stale_repositories(current),
+            lambda: self._prune_stale_runtimes(None),
         ):
             try:
                 operation()
@@ -379,13 +397,15 @@ class PrairieLearnRepository:
             except FileNotFoundError:
                 pass
 
-    def _prune_stale_runtimes(self, current: Path) -> None:
-        cutoff = time.time() - _RUNTIME_CACHE_MAX_AGE_SECONDS
-        for candidate in current.parent.iterdir():
+    def _prune_stale_repositories(self, current: Path | None) -> None:
+        root = self.cache_root or _default_cache_root()
+        cutoff = time.time() - _CACHE_MAX_AGE_SECONDS
+        for candidate in root.glob("*.git"):
             try:
                 should_prune = (
                     candidate != current
-                    and not candidate.name.startswith(".")
+                    and _CACHE_KEY.fullmatch(candidate.stem) is not None
+                    and not candidate.is_symlink()
                     and candidate.is_dir()
                     and candidate.stat().st_mtime < cutoff
                 )
@@ -399,6 +419,39 @@ class PrairieLearnRepository:
                     shutil.rmtree(candidate)
             except (OSError, Timeout):
                 continue
+
+    def _prune_stale_runtimes(self, current: Path | None) -> None:
+        root = self.cache_root or _default_cache_root()
+        runtimes_root = root / "runtimes"
+        if not runtimes_root.is_dir():
+            return
+        cutoff = time.time() - _CACHE_MAX_AGE_SECONDS
+        for runtime_root in runtimes_root.iterdir():
+            if (
+                _CACHE_KEY.fullmatch(runtime_root.name) is None
+                or runtime_root.is_symlink()
+                or not runtime_root.is_dir()
+            ):
+                continue
+            for candidate in runtime_root.iterdir():
+                try:
+                    should_prune = (
+                        candidate != current
+                        and _FULL_COMMIT.fullmatch(candidate.name) is not None
+                        and not candidate.is_symlink()
+                        and candidate.is_dir()
+                        and candidate.stat().st_mtime < cutoff
+                    )
+                except OSError:
+                    continue
+                if not should_prune:
+                    continue
+                lock_path = candidate.with_name(f"{candidate.name}.lock")
+                try:
+                    with self._lock_factory(lock_path, 0):
+                        shutil.rmtree(candidate)
+                except (OSError, Timeout):
+                    continue
 
     @staticmethod
     def _runtime_at(destination: Path) -> MaterializedRuntime | None:

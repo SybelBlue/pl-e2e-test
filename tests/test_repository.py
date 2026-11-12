@@ -194,6 +194,9 @@ def test_persistent_runtime_reuse_ignores_read_only_bookkeeping(
     monkeypatch.setattr(
         repository.PrairieLearnRepository, "_prune_stale_runtimes", unavailable
     )
+    monkeypatch.setattr(
+        repository.PrairieLearnRepository, "_prune_stale_repositories", unavailable
+    )
 
     class ReadOnlyLock:
         def __enter__(self) -> None:
@@ -265,13 +268,98 @@ def test_persistent_runtime_prunes_stale_revisions(
         (path / "python").mkdir(parents=True)
         (path / "python/pyproject.toml").write_text("[project]\n")
         (path / "elements").mkdir()
-    old = time.time() - repository._RUNTIME_CACHE_MAX_AGE_SECONDS - 1
+    old = time.time() - repository._CACHE_MAX_AGE_SECONDS - 1
     os.utime(stale, (old, old))
 
     managed.materialize_runtime()
 
     assert not stale.exists()
     assert recent.is_dir()
+
+
+def test_cache_use_prunes_stale_runtimes_from_other_sources(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    current_source = PrairieLearnSource("https://example.test/current.git", "1" * 40)
+    stale_source = PrairieLearnSource("https://example.test/stale.git", "2" * 40)
+    git_backend.register_revision(
+        current_source.url, current_source.commit, example_files()
+    )
+    current = fake_repository(current_source, git_backend, fs_root / "cache")
+    stale = fake_repository(stale_source, git_backend, fs_root / "cache").runtime_path
+    (stale / "python").mkdir(parents=True)
+    (stale / "python/pyproject.toml").write_text("[project]\n")
+    (stale / "elements").mkdir()
+    old = time.time() - repository._CACHE_MAX_AGE_SECONDS - 1
+    os.utime(stale, (old, old))
+
+    current.materialize_runtime()
+
+    assert not stale.exists()
+
+
+def test_cache_use_refreshes_and_prunes_bare_repositories(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    current_source = PrairieLearnSource("https://example.test/current.git", "3" * 40)
+    stale_source = PrairieLearnSource("https://example.test/stale.git", "4" * 40)
+    recent_source = PrairieLearnSource("https://example.test/recent.git", "5" * 40)
+    cache_root = fs_root / "cache"
+    current = fake_repository(current_source, git_backend, cache_root)
+    stale = fake_repository(stale_source, git_backend, cache_root)
+    recent = fake_repository(recent_source, git_backend, cache_root)
+    for source, managed in (
+        (current_source, current),
+        (stale_source, stale),
+        (recent_source, recent),
+    ):
+        git_backend.register_revision(source.url, source.commit, example_files())
+        git_backend.create_repository(
+            managed.cache_path, source.url, (source.commit,), bare=True
+        )
+    old = time.time() - repository._CACHE_MAX_AGE_SECONDS - 1
+    os.utime(current.cache_path, (old, old))
+    os.utime(stale.cache_path, (old, old))
+
+    current.materialize_cached(fs_root / "elements")
+
+    assert current.cache_path.stat().st_mtime > old
+    assert not stale.cache_path.exists()
+    assert recent.cache_path.is_dir()
+
+
+def test_cache_pruning_skips_a_repository_locked_by_another_process(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    current_source = PrairieLearnSource("https://example.test/current.git", "6" * 40)
+    stale_source = PrairieLearnSource("https://example.test/stale.git", "7" * 40)
+    cache_root = fs_root / "cache"
+    stale = fake_repository(stale_source, git_backend, cache_root)
+    git_backend.register_revision(
+        current_source.url, current_source.commit, example_files()
+    )
+    git_backend.create_repository(
+        stale.cache_path, stale_source.url, (stale_source.commit,), bare=True
+    )
+    old = time.time() - repository._CACHE_MAX_AGE_SECONDS - 1
+    os.utime(stale.cache_path, (old, old))
+    stale_lock = stale.cache_path.with_name(f"{stale.cache_path.name}.lock")
+
+    def locked(path: Path, timeout: float) -> nullcontext[None]:
+        if path == stale_lock and timeout == 0:
+            raise repository.Timeout(str(path))
+        return nullcontext()
+
+    current = repository.PrairieLearnRepository(
+        current_source,
+        cache_root=cache_root,
+        _git=git_backend,
+        _lock_factory=locked,
+    )
+
+    current.materialize_cached(fs_root / "elements")
+
+    assert stale.cache_path.is_dir()
 
 
 def test_local_runtime_override_never_fetches_or_marks_managed_cache(
