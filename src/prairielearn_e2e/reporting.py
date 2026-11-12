@@ -744,15 +744,17 @@ class NativeReporter:
     def __init__(self, context: CliContext) -> None:
         self.context = context
         self.nodeids: list[str] = []
-        self.reports: list[dict[str, Any]] = []
+        self.nodeid_set: set[str] = set()
+        self.phases_by_nodeid: dict[str, list[dict[str, Any]]] = defaultdict(list)
         self.collection_errors: list[dict[str, Any]] = []
         self.warning_messages: list[str] = []
         self.internal_errors: list[str] = []
         self.interrupted: list[str] = []
         self.completed: set[str] = set()
+        self.outcome_counts: Counter[str] = Counter()
         self.variant_totals: Counter[str] = Counter()
         self.variant_completed: Counter[str] = Counter()
-        self.variant_outcomes: dict[str, list[str]] = defaultdict(list)
+        self.variant_outcomes: dict[str, Counter[str]] = defaultdict(Counter)
         self.progress: Progress | None = None
         self.progress_task: TaskID | None = None
 
@@ -768,6 +770,7 @@ class NativeReporter:
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.nodeids = [item.nodeid for item in session.items]
+        self.nodeid_set = set(self.nodeids)
         self.variant_totals.update(_variant_label(nodeid) for nodeid in self.nodeids)
         from .pytest_plugin import pytest_report_header
 
@@ -804,18 +807,10 @@ class NativeReporter:
             self.context.out.print(f"Running {total} {noun}", markup=False)
 
     def _progress_description(self) -> str:
-        phases: dict[str, list[dict[str, Any]]] = defaultdict(list)
-        for report in self.reports:
-            phases[str(report.get("nodeid", ""))].append(report)
-        outcomes = Counter(
-            _item_result(nodeid, node_phases).outcome
-            for nodeid, node_phases in phases.items()
-            if nodeid in self.completed
-        )
         counts = " ".join(
-            f"{outcomes[name]} {name}"
+            f"{self.outcome_counts[name]} {name}"
             for name in ("failed", "error", "passed", "skipped", "xfailed", "xpassed")
-            if outcomes[name]
+            if self.outcome_counts[name]
         )
         completed = len(self.completed)
         total = len(self.nodeids)
@@ -825,11 +820,12 @@ class NativeReporter:
         if nodeid in self.completed:
             return
         self.completed.add(nodeid)
-        phases = [report for report in self.reports if report.get("nodeid") == nodeid]
+        phases = self.phases_by_nodeid[nodeid]
         result = _item_result(nodeid, phases)
+        self.outcome_counts[result.outcome] += 1
         label = _variant_label(nodeid)
         self.variant_completed[label] += 1
-        self.variant_outcomes[label].append(result.outcome)
+        self.variant_outcomes[label][result.outcome] += 1
         if self.progress is not None and self.progress_task is not None:
             self.progress.update(
                 self.progress_task,
@@ -861,10 +857,11 @@ class NativeReporter:
             )
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        self.reports.append(serialize_pytest_report(report))
-        new_node = report.nodeid not in self.nodeids
+        self.phases_by_nodeid[report.nodeid].append(serialize_pytest_report(report))
+        new_node = report.nodeid not in self.nodeid_set
         if new_node:
             self.nodeids.append(report.nodeid)
+            self.nodeid_set.add(report.nodeid)
             self.variant_totals[_variant_label(report.nodeid)] += 1
             if self.progress is not None and self.progress_task is not None:
                 self.progress.update(self.progress_task, total=len(self.nodeids))
@@ -902,14 +899,11 @@ class NativeReporter:
                     completed=len(self.completed),
                 )
             self.progress.stop()
-        phases: dict[str, list[dict[str, Any]]] = defaultdict(list)
         ordered = list(self.nodeids)
-        for report in self.reports:
-            nodeid = str(report.get("nodeid", ""))
-            phases[nodeid].append(report)
-            if nodeid and nodeid not in ordered:
-                ordered.append(nodeid)
-        results = [_item_result(nodeid, phases.get(nodeid, ())) for nodeid in ordered]
+        results = [
+            _item_result(nodeid, self.phases_by_nodeid.get(nodeid, ()))
+            for nodeid in ordered
+        ]
         session_report: dict[str, Any] = {
             "shard": {"index": 1, "count": 1},
             "suite": {"selected_nodeids": ordered},

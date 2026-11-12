@@ -7,7 +7,7 @@ from typing import Any, cast
 import pytest
 from rich.console import Console
 
-from prairielearn_e2e import pytest_plugin
+from prairielearn_e2e import pytest_plugin, reporting
 from prairielearn_e2e.reporting import NativeReporter
 from prairielearn_e2e.sharding import Shard
 from prairielearn_e2e.ui import CliContext
@@ -390,6 +390,50 @@ def test_native_reporter_renders_normalized_outcomes_without_pytest_ui(
     assert "test session starts" not in rendered
     assert "collected 6 items" not in rendered
     assert "\r" not in rendered
+
+
+def test_native_reporter_indexes_reports_during_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class FakeProgress:
+        def update(self, *args: object, **kwargs: object) -> None:
+            pass
+
+    output = io.StringIO()
+    reporter = NativeReporter(_native_context(output))
+    nodeids = [f"test_scale.py::test_{index}" for index in range(100)]
+    reporter.nodeids = list(nodeids)
+    reporter.nodeid_set = set(nodeids)
+    reporter.variant_totals.update(nodeids)
+    reporter.progress = cast(Any, FakeProgress())
+    reporter.progress_task = cast(Any, 1)
+    item_result_calls = 0
+    real_item_result = reporting._item_result
+
+    def counted_item_result(nodeid: str, phases: Any) -> reporting.ItemResult:
+        nonlocal item_result_calls
+        item_result_calls += 1
+        return real_item_result(nodeid, phases)
+
+    monkeypatch.setattr(reporting, "_item_result", counted_item_result)
+
+    for nodeid in nodeids:
+        for when in ("setup", "call", "teardown"):
+            reporter.pytest_runtest_logreport(
+                pytest.TestReport(
+                    nodeid=nodeid,
+                    location=("test_scale.py", 1, nodeid),
+                    keywords={},
+                    outcome="passed",
+                    longrepr=None,
+                    when=when,
+                )
+            )
+
+    assert item_result_calls == len(nodeids)
+    assert reporter.outcome_counts == {"passed": len(nodeids)}
+    assert reporter._progress_description() == "Tests 100/100 — 100 passed"
+    assert item_result_calls == len(nodeids)
 
 
 def test_native_reporter_retains_terminal_apis_and_external_summaries(
