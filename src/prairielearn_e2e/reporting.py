@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import re
@@ -19,6 +20,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from _pytest._io import TerminalWriter
+from _pytest.config import create_terminal_writer
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 from rich.text import Text
 
@@ -679,6 +682,62 @@ def _variant_label(nodeid: str) -> str:
     return match.group("variant") if match is not None else nodeid
 
 
+class _TerminalReporterAdapter:
+    """Retain pytest's terminal APIs while suppressing its built-in presentation."""
+
+    def __init__(self, reporter: Any, file: Any) -> None:
+        self._reporter = reporter
+        reporter._tw = create_terminal_writer(reporter.config, file)
+        reporter.hasmarkup = reporter._tw.hasmarkup
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._reporter, name)
+
+    def _silently(self, name: str, *args: object) -> Any:
+        writer = self._reporter._tw
+        self._reporter._tw = TerminalWriter(file=io.StringIO())
+        try:
+            return getattr(self._reporter, name)(*args)
+        finally:
+            self._reporter._tw = writer
+
+    def pytest_sessionstart(self, session: pytest.Session) -> None:
+        self._silently("pytest_sessionstart", session)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        self._silently("pytest_collectreport", report)
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        if session.config.getoption("collectonly"):
+            self._reporter.pytest_collection_finish(session)
+        else:
+            self._silently("pytest_collection_finish", session)
+
+    def pytest_deselected(self, items: Sequence[pytest.Item]) -> None:
+        self._reporter.pytest_deselected(items)
+
+    def pytest_warning_recorded(
+        self, warning_message: warnings_module.WarningMessage, nodeid: str
+    ) -> None:
+        self._reporter.pytest_warning_recorded(warning_message, nodeid)
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self._silently("pytest_runtest_logreport", report)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_sessionfinish(
+        self, session: pytest.Session, exitstatus: int | pytest.ExitCode
+    ) -> Any:
+        result = yield
+        if not self._reporter.no_summary:
+            session.config.hook.pytest_terminal_summary(
+                terminalreporter=self,
+                exitstatus=exitstatus,
+                config=session.config,
+            )
+        return result
+
+
 class NativeReporter:
     """Collect pytest events and render the pl-e2e-test terminal interface."""
 
@@ -702,6 +761,10 @@ class NativeReporter:
         terminal = config.pluginmanager.get_plugin("terminalreporter")
         if terminal is not None:
             config.pluginmanager.unregister(terminal)
+            config.pluginmanager.register(
+                _TerminalReporterAdapter(terminal, self.context.out.file),
+                "terminalreporter",
+            )
 
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.nodeids = [item.nodeid for item in session.items]

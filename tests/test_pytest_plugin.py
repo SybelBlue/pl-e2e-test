@@ -392,6 +392,37 @@ def test_native_reporter_renders_normalized_outcomes_without_pytest_ui(
     assert "\r" not in rendered
 
 
+def test_native_reporter_retains_terminal_apis_and_external_summaries(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile("def test_pass(): pass")
+    pytester.makeconftest(
+        """
+        def pytest_sessionstart(session):
+            reporter = session.config.pluginmanager.get_plugin("terminalreporter")
+            assert reporter is not None
+            assert session.config.get_terminal_writer() is reporter._tw
+
+        def pytest_terminal_summary(terminalreporter):
+            terminalreporter.write_line("custom terminal summary")
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        "--durations=1",
+        "--durations-min=0",
+        plugins=[NativeReporter(_native_context(output))],
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    rendered = output.getvalue()
+    assert "custom terminal summary" in rendered
+    assert "slowest 1 durations" in rendered
+    assert "test session starts" not in rendered
+    assert "collected 1 item" not in rendered
+
+
 def test_native_reporter_double_quiet_is_silent_on_success(
     pytester: pytest.Pytester,
 ) -> None:
