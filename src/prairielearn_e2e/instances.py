@@ -58,30 +58,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         installed = (
             PrairieLearnSource(active.identity.url, active.identity.commit)
             if active is not None
-            else installed_prairielearn_source(root)
+            else None
         )
-        managed = PrairieLearnRepository(installed)
         caches = discover_managed_caches()
-        current_cache = next(
-            (cache for cache in caches if cache.url == installed.url), None
-        )
-        cached = current_cache.commits if current_cache is not None else ()
-        ready = (
-            current_cache.runtime_ready if current_cache is not None else frozenset()
-        )
 
         configured_commit: str | None = None
-        configured_url = installed.url
-        configured_location = os.fspath(managed.cache_path)
         if args.prairielearn_path is not None:
             local = args.prairielearn_path.resolve()
             configured_url = _local_source_url(local)
             configured_commit = resolve_local_selector(local, selector)
             configured_location = os.fspath(local)
-        elif _FULL_COMMIT.fullmatch(selector):
-            configured_commit = selector.lower()
-        elif args.refresh:
-            configured_commit = resolve_remote_selector(installed.url, selector)
+            cached: tuple[str, ...] = ()
+            ready: frozenset[str] = frozenset()
+        else:
+            if installed is None:
+                installed = installed_prairielearn_source(root)
+            managed = PrairieLearnRepository(installed)
+            current_cache = next(
+                (cache for cache in caches if cache.url == installed.url), None
+            )
+            cached = current_cache.commits if current_cache is not None else ()
+            ready = (
+                current_cache.runtime_ready
+                if current_cache is not None
+                else frozenset()
+            )
+            configured_url = installed.url
+            configured_location = os.fspath(managed.cache_path)
+            if _FULL_COMMIT.fullmatch(selector):
+                configured_commit = selector.lower()
+            elif args.refresh:
+                configured_commit = resolve_remote_selector(installed.url, selector)
     except (HarnessError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
 
@@ -93,17 +100,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     table.add_column("State", overflow="fold")
     table.add_column("Location", overflow="fold")
 
-    active_identity = active.identity if active is not None else None
-    table.add_row(
-        "active",
-        active_identity.url if active_identity is not None else installed.url,
-        active_identity.selector if active_identity is not None else installed.commit,
-        _display_commit(
-            active_identity.commit if active_identity is not None else installed.commit
-        ),
-        "runtime active" if active is not None else "installed package",
-        os.fspath(active.root) if active is not None else "current environment",
-    )
+    if active is not None:
+        table.add_row(
+            "active",
+            active.identity.url,
+            active.identity.selector,
+            _display_commit(active.identity.commit),
+            "runtime active",
+            os.fspath(active.root),
+        )
+    elif installed is not None:
+        table.add_row(
+            "active",
+            installed.url,
+            installed.commit,
+            _display_commit(installed.commit),
+            "installed package",
+            "current environment",
+        )
 
     if configured_commit is None:
         configured_state = "refresh required"

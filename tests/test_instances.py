@@ -150,6 +150,36 @@ def test_instances_uses_a_local_override_without_remote_access(
     assert "local runtime source" in inventory.getvalue()
 
 
+def test_local_override_does_not_require_an_installed_source(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    local = tmp_path / "PrairieLearn"
+    local.mkdir()
+    monkeypatch.setattr(instances, "_local_source_url", lambda root: root.as_uri())
+    monkeypatch.setattr(
+        instances, "resolve_local_selector", lambda root, selector: "d" * 40
+    )
+    monkeypatch.setattr(
+        instances,
+        "installed_prairielearn_source",
+        lambda root: pytest.fail("local overrides do not need an installed source"),
+    )
+
+    assert (
+        instances.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--prairielearn-path",
+                str(local),
+            ]
+        )
+        == 0
+    )
+    rendered = inventory.getvalue()
+    assert "local runtime source" in rendered
+
+
 def test_runtime_only_revision_is_reported_as_ready(
     monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
 ) -> None:
