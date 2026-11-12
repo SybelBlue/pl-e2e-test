@@ -135,6 +135,24 @@ def test_direct_pytest_rejects_unactivated_prairielearn_version() -> None:
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 
+def test_invalid_active_runtime_is_a_usage_error_at_every_entry_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_runtime() -> None:
+        raise pytest_plugin.HarnessError("runtime environment is incomplete")
+
+    monkeypatch.setattr(pytest_plugin, "active_runtime", invalid_runtime)
+    config = cast(pytest.Config, FakeConfig(None))
+
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        pytest_plugin.pytest_configure(config)
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        pytest_plugin.pytest_report_header(config)
+    fixture = cast(Any, pytest_plugin.prairielearn_backend).__wrapped__
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        fixture(None, None)
+
+
 def test_direct_pytest_rejects_selector_mismatched_with_active_runtime(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

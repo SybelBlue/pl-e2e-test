@@ -22,6 +22,7 @@ from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
 from .runtime import (
+    RuntimeContext,
     RuntimeOptions,
     active_runtime,
     current_identity,
@@ -35,6 +36,15 @@ _REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
 _EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _EXPECTED_ERROR_AUDIT_KEY: pytest.StashKey[ExpectedErrorAudit] = pytest.StashKey()
 _active_recorder: ShardReportRecorder | None = None
+
+
+def _active_runtime() -> RuntimeContext | None:
+    try:
+        return active_runtime()
+    except HarnessError as exc:
+        raise pytest.UsageError(
+            f"unable to use active PrairieLearn runtime: {exc}"
+        ) from exc
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -119,7 +129,7 @@ def pytest_configure(config: pytest.Config) -> None:
     global _active_recorder
 
     selected_version = cast(str | None, config.getoption("prairielearn_version"))
-    runtime = active_runtime()
+    runtime = _active_runtime()
     if selected_version is not None:
         if runtime is None:
             raise pytest.UsageError(
@@ -216,7 +226,7 @@ def pytest_report_header(config: pytest.Config) -> str | None:
         return None
 
     lines: list[str] = []
-    runtime = active_runtime()
+    runtime = _active_runtime()
     if runtime is not None:
         lines.append(
             "PrairieLearn: "
@@ -462,7 +472,7 @@ def _isolated_runtime_elements(runtime_root: Path, destination: Path) -> Path:
 def prairielearn_backend(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> PrairieLearnBackend:
-    runtime = active_runtime()
+    runtime = _active_runtime()
     if runtime is not None:
         elements = _isolated_runtime_elements(
             runtime.root, tmp_path_factory.mktemp("prairielearn-runtime")
