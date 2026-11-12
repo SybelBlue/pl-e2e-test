@@ -234,23 +234,9 @@ class QuestionCase:
         return value if isinstance(value, dict) else {}
 
     def is_manual_grading(self) -> bool:
-        """Whether this question contains instructor-only grading content."""
+        """Whether question metadata configures manual-only grading."""
 
-        metadata = self.unvalidated_metadata()
-        declared = metadata.get("gradingMethod") == "Manual"
-        question_path = self.directory / "question.html"
-        if not question_path.is_file():
-            return declared
-        has_manual_content = (
-            "<pl-manual-grading-only"
-            in question_path.read_text(encoding="utf-8").lower()
-        )
-        if has_manual_content and not declared:
-            raise HarnessError(
-                f"{self.info_path}: question uses pl-manual-grading-only "
-                'but info.json does not declare gradingMethod: "Manual"'
-            )
-        return declared or has_manual_content
+        return self.unvalidated_metadata().get("gradingMethod") == "Manual"
 
 
 def variant_seeds(

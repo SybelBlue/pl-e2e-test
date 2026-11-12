@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -269,28 +270,37 @@ def test_question_local_e2e_config_is_strict(
         load_e2e_config(config_path)
 
 
-def test_manual_grading_question_is_detected(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("grading_method", "has_manual_content", "expected"),
+    [
+        (None, False, False),
+        (None, True, False),
+        ("Internal", True, False),
+        ("External", True, False),
+        ("Manual", False, True),
+        ("Manual", True, True),
+    ],
+)
+def test_manual_only_classification_uses_metadata(
+    tmp_path: Path,
+    grading_method: str | None,
+    has_manual_content: bool,
+    expected: bool,
+) -> None:
     question = tmp_path / "question"
     question.mkdir()
-    (question / "info.json").write_text(
-        '{"type": "v3", "gradingMethod": "Manual"}', encoding="utf-8"
+    metadata = {"type": "v3"}
+    if grading_method is not None:
+        metadata["gradingMethod"] = grading_method
+    (question / "info.json").write_text(json.dumps(metadata), encoding="utf-8")
+    manual_content = (
+        "<pl-manual-grading-only>guidance</pl-manual-grading-only>"
+        if has_manual_content
+        else ""
     )
     (question / "question.html").write_text(
-        "<pl-manual-grading-only>guidance</pl-manual-grading-only>",
+        f"<p>Question</p>{manual_content}",
         encoding="utf-8",
     )
 
-    assert QuestionCase(question, tmp_path).is_manual_grading()
-
-
-def test_manual_grading_marker_requires_metadata(tmp_path: Path) -> None:
-    question = tmp_path / "question"
-    question.mkdir()
-    (question / "info.json").write_text('{"type": "v3"}', encoding="utf-8")
-    (question / "question.html").write_text(
-        "<pl-manual-grading-only>guidance</pl-manual-grading-only>",
-        encoding="utf-8",
-    )
-
-    with pytest.raises(HarnessError, match="does not declare gradingMethod"):
-        QuestionCase(question, tmp_path).is_manual_grading()
+    assert QuestionCase(question, tmp_path).is_manual_grading() is expected

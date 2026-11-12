@@ -7,22 +7,43 @@ from typing import Any, cast
 import pytest
 
 from prairielearn_e2e.config import DEFAULT_CONFIG
+from prairielearn_e2e.contract import Phase
 from prairielearn_e2e.discovery import QuestionCase
 from prairielearn_e2e.errors import HarnessError
 from prairielearn_e2e.expected_errors import ExpectedErrorAudit
 from prairielearn_e2e.question_tests import _run_check
+from prairielearn_e2e.question_tests import test_question_grade as run_question_grade
 
 
 class FakeRequest:
-    def __init__(self, audit: ExpectedErrorAudit) -> None:
+    def __init__(
+        self, audit: ExpectedErrorAudit, backend: object | None = None
+    ) -> None:
         self.fixtures: dict[str, Any] = {
             "expected_error_audit": audit,
-            "prairielearn_backend": object(),
+            "prairielearn_backend": backend if backend is not None else object(),
             "harness_config": DEFAULT_CONFIG,
         }
 
     def getfixturevalue(self, name: str) -> Any:
         return self.fixtures[name]
+
+
+class LifecycleBackend:
+    def __init__(self) -> None:
+        self.phases: list[Phase] = []
+        self.grade_score: object | None = None
+
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        self.phases.append(phase)
+        if phase == "grade":
+            self.grade_score = data["score"]
+        return (html if phase == "render" else None), set()
+
+    def unresolved_elements(self, _html: str) -> set[str]:
+        return set()
 
 
 def _question(tmp_path: Path, rules: list[dict[str, str]]) -> QuestionCase:
@@ -31,6 +52,44 @@ def _question(tmp_path: Path, rules: list[dict[str, str]]) -> QuestionCase:
     (directory / "info.json").write_text("{}", encoding="utf-8")
     (directory / ".question-e2e.json").write_text(
         json.dumps({"expected_errors": {"grade": rules}}), encoding="utf-8"
+    )
+    return QuestionCase(directory, tmp_path)
+
+
+def _lifecycle_question(tmp_path: Path, grading_method: str) -> QuestionCase:
+    schemas = tmp_path / ".prairielearn" / "schemas"
+    schemas.mkdir(parents=True)
+    (schemas / "infoQuestion.json").write_text("{}", encoding="utf-8")
+
+    directory = tmp_path / "questions" / "hybrid"
+    directory.mkdir(parents=True)
+    (directory / "info.json").write_text(
+        json.dumps(
+            {
+                "type": "v3",
+                "gradingMethod": grading_method,
+                "singleVariant": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (directory / "question.html").write_text(
+        '<pl-number-input answers-name="answer"></pl-number-input>'
+        "<pl-question-panel>"
+        "<pl-manual-grading-only>"
+        "<p>Rubric for the manually graded explanation.</p>"
+        "</pl-manual-grading-only>"
+        "</pl-question-panel>",
+        encoding="utf-8",
+    )
+    (directory / "server.py").write_text(
+        "def generate(data):\n"
+        "    data['correct_answers']['answer'] = 1\n"
+        "\n"
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['answer'] = '1'\n"
+        "    data['partial_scores']['answer'] = {'score': 1}\n",
+        encoding="utf-8",
     )
     return QuestionCase(directory, tmp_path)
 
@@ -128,3 +187,38 @@ def test_nonmatching_error_is_not_hidden(
             "grade",
             fail,
         )
+
+
+def test_hybrid_question_runs_automatic_grade_lifecycle(tmp_path: Path) -> None:
+    question = _lifecycle_question(tmp_path, "Internal")
+    backend = LifecycleBackend()
+
+    run_question_grade(
+        (question, 0),
+        cast(
+            pytest.FixtureRequest,
+            FakeRequest(ExpectedErrorAudit(), backend),
+        ),
+    )
+
+    assert "grade" in backend.phases
+    assert backend.phases[-1] == "file"
+    assert backend.grade_score == 1
+
+
+def test_manual_only_question_skips_grade_lifecycle(tmp_path: Path) -> None:
+    question = _lifecycle_question(tmp_path, "Manual")
+    backend = LifecycleBackend()
+
+    with pytest.raises(
+        pytest.skip.Exception, match="question is configured for manual grading"
+    ):
+        run_question_grade(
+            (question, 0),
+            cast(
+                pytest.FixtureRequest,
+                FakeRequest(ExpectedErrorAudit(), backend),
+            ),
+        )
+
+    assert backend.phases == []
