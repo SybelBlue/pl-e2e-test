@@ -254,7 +254,9 @@ def runtime_matches_selector(runtime: RuntimeContext, selector: str) -> bool:
     )
 
 
-def _validate_active_runtime(runtime: RuntimeContext, options: RuntimeOptions) -> None:
+def validate_active_runtime(runtime: RuntimeContext, options: RuntimeOptions) -> None:
+    """Reject options that request a different runtime than the inherited one."""
+
     if options.prairielearn_path is not None:
         requested = resolve_identity(options)
         matches = (
@@ -296,7 +298,7 @@ def bootstrap_command(
     options = runtime_options(arguments, course_root=course_root)
     inherited = active_runtime()
     if inherited is not None:
-        _validate_active_runtime(inherited, options)
+        validate_active_runtime(inherited, options)
         return None
     caller_cwd = Path.cwd().resolve()
     identity = resolve_identity(options)

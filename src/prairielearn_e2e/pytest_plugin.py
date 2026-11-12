@@ -21,7 +21,13 @@ from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
-from .runtime import active_runtime, current_identity, runtime_matches_selector
+from .runtime import (
+    RuntimeOptions,
+    active_runtime,
+    current_identity,
+    runtime_matches_selector,
+    validate_active_runtime,
+)
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
@@ -125,6 +131,20 @@ def pytest_configure(config: pytest.Config) -> None:
                 f"active PrairieLearn runtime {runtime.identity.commit} does not "
                 f"match requested selector {selected_version!r}"
             )
+    selected_path = cast(str | None, config.getoption("prairielearn_path"))
+    if runtime is not None and selected_path is not None:
+        try:
+            validate_active_runtime(
+                runtime,
+                RuntimeOptions(
+                    course_root=_course_root(config),
+                    config_path=None,
+                    selector=selected_version or runtime.identity.selector,
+                    prairielearn_path=Path(selected_path).resolve(),
+                ),
+            )
+        except HarnessError as exc:
+            raise pytest.UsageError(str(exc)) from exc
 
     expected_error_audit = ExpectedErrorAudit()
     config.stash[_EXPECTED_ERROR_AUDIT_KEY] = expected_error_audit

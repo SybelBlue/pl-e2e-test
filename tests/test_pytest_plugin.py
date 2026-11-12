@@ -153,6 +153,31 @@ def test_direct_pytest_rejects_selector_mismatched_with_active_runtime(
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 
+def test_direct_pytest_rejects_repository_mismatched_with_active_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+    config = FakeConfig(str(tmp_path / "other-repository"))
+
+    def reject(runtime: object, options: pytest_plugin.RuntimeOptions) -> None:
+        assert options.prairielearn_path == tmp_path / "other-repository"
+        raise pytest_plugin.HarnessError(
+            "active runtime does not match requested repository"
+        )
+
+    monkeypatch.setattr(pytest_plugin, "validate_active_runtime", reject)
+
+    with pytest.raises(pytest.UsageError, match="does not match requested repository"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
 def test_shard_report_identity_failure_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
