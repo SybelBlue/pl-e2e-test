@@ -10,6 +10,7 @@ from pathlib import Path
 from rich.console import Console
 from rich.table import Table
 
+from ._git import _FULL_COMMIT
 from .config import load_config
 from .errors import HarnessError
 from .repository import (
@@ -19,7 +20,6 @@ from .repository import (
     installed_prairielearn_source,
 )
 from .runtime import (
-    _FULL_COMMIT,
     _local_source_url,
     active_runtime,
     resolve_local_selector,

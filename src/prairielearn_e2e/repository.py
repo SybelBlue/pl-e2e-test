@@ -10,21 +10,29 @@ import shutil
 import tarfile
 import tempfile
 import tomllib
+from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from importlib.metadata import distribution
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, TypeVar
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from filelock import FileLock, Timeout
 from platformdirs import user_cache_path
 
-from ._git import _GitBackend, _GitError, _GitFetchError, _SubprocessGitBackend
+from ._git import (
+    _FULL_COMMIT,
+    _GitBackend,
+    _GitError,
+    _GitFetchError,
+    _SubprocessGitBackend,
+)
 from .errors import HarnessError
 
 _CACHE_LOCK_TIMEOUT_SECONDS = 120
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
+_Result = TypeVar("_Result")
 
 
 class _LockFactory(Protocol):
@@ -60,11 +68,9 @@ class CachedPrairieLearnRepository:
 def _valid_source(url: object, commit: object) -> PrairieLearnSource | None:
     if not isinstance(url, str) or not url:
         return None
-    if not isinstance(commit, str) or not commit:
+    if not isinstance(commit, str) or _FULL_COMMIT.fullmatch(commit) is None:
         return None
-    if any(character not in "0123456789abcdefABCDEF" for character in commit):
-        return None
-    return PrairieLearnSource(url=url, commit=commit)
+    return PrairieLearnSource(url=url, commit=commit.lower())
 
 
 def _source_from_direct_url() -> PrairieLearnSource | None:
@@ -133,6 +139,29 @@ def _default_cache_root() -> Path:
     return user_cache_path("pl-e2e-test", appauthor=False) / "prairielearn"
 
 
+def _cache_path(url: str, root: Path) -> Path:
+    source_key = hashlib.sha256(url.encode()).hexdigest()
+    return root / f"{source_key}.git"
+
+
+def _runtime_ready_commits(path: Path) -> frozenset[str]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return frozenset()
+    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
+        return frozenset()
+    commits = raw.get("commits")
+    if not isinstance(commits, list) or not all(
+        isinstance(commit, str) and _FULL_COMMIT.fullmatch(commit) is not None
+        for commit in commits
+    ):
+        return frozenset()
+    return frozenset(commit.lower() for commit in commits)
+
+
 @dataclass(slots=True)
 class PrairieLearnRepository:
     """Materialize one installed PrairieLearn source from a cache or override."""
@@ -156,17 +185,15 @@ class PrairieLearnRepository:
     def cache_path(self) -> Path:
         """Return the private bare-repository path for this source."""
 
-        source_key = hashlib.sha256(self.source.url.encode()).hexdigest()
         root = self.cache_root or _default_cache_root()
-        return root / f"{source_key}.git"
+        return _cache_path(self.source.url, root)
 
     @property
     def runtime_path(self) -> Path:
         """Return the stable extracted-runtime path for this exact source revision."""
 
-        source_key = hashlib.sha256(self.source.url.encode()).hexdigest()
         root = self.cache_root or _default_cache_root()
-        return root / "runtimes" / source_key / self.source.commit.lower()
+        return root / "runtimes" / self.cache_path.stem / self.source.commit.lower()
 
     @property
     def runtime_metadata_path(self) -> Path:
@@ -184,26 +211,11 @@ class PrairieLearnRepository:
     def materialize_cached(self, destination: Path) -> Path:
         """Materialize core elements from the managed repository cache."""
 
-        repository = self.cache_path
-        lock_path = repository.with_suffix(f"{repository.suffix}.lock")
-        try:
-            repository.parent.mkdir(parents=True, exist_ok=True)
-            with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
-                self._ensure_cached_commit(repository)
-                return self._archive_elements(
-                    repository, destination, managed_cache=True
-                )
-        except Timeout as exc:
-            raise HarnessError(
-                f"Timed out after {_CACHE_LOCK_TIMEOUT_SECONDS} seconds waiting for "
-                f"managed PrairieLearn cache {repository}"
-            ) from exc
-        except OSError as exc:
-            raise HarnessError(
-                f"Unable to use managed PrairieLearn cache {repository} for revision "
-                f"{self.source.commit} from {self.source.url}: {exc}. Supply "
-                "--prairielearn-path to use another Git repository"
-            ) from exc
+        return self._use_managed_cache(
+            lambda repository: self._archive_elements(
+                repository, destination, managed_cache=True
+            )
+        )
 
     def materialize_runtime(
         self, destination: Path | None = None, clone_path: str | Path | None = None
@@ -217,17 +229,21 @@ class PrairieLearnRepository:
             self._validate_override(repository)
             return self._archive_runtime(repository, destination)
 
+        def archive(repository: Path) -> MaterializedRuntime:
+            runtime = self._archive_runtime(repository, destination, managed_cache=True)
+            self._mark_runtime_ready(self.source.commit)
+            return runtime
+
+        return self._use_managed_cache(archive)
+
+    def _use_managed_cache(self, operation: Callable[[Path], _Result]) -> _Result:
         repository = self.cache_path
         lock_path = repository.with_suffix(f"{repository.suffix}.lock")
         try:
             repository.parent.mkdir(parents=True, exist_ok=True)
             with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
                 self._ensure_cached_commit(repository)
-                runtime = self._archive_runtime(
-                    repository, destination, managed_cache=True
-                )
-                self._mark_runtime_ready(self.source.commit)
-                return runtime
+                return operation(repository)
         except Timeout as exc:
             raise HarnessError(
                 f"Timed out after {_CACHE_LOCK_TIMEOUT_SECONDS} seconds waiting for "
@@ -385,27 +401,10 @@ class PrairieLearnRepository:
         *,
         managed_cache: bool = False,
     ) -> Path:
-        destination.mkdir(parents=True, exist_ok=True)
-        try:
-            archive = self._git.archive_elements(
-                repository,
-                self.source.commit,
-                allow_lazy_fetch=True,
-            )
-        except _GitError as exc:
-            if not managed_cache:
-                raise HarnessError(
-                    f"Unable to archive PrairieLearn elements at revision "
-                    f"{self.source.commit} from {repository}: {exc}"
-                ) from exc
-            raise HarnessError(
-                f"Unable to archive PrairieLearn elements at revision "
-                f"{self.source.commit} from {repository}: {exc}. The managed cache "
-                f"uses {self.source.url}; supply --prairielearn-path with a Git "
-                f"repository containing revision {self.source.commit} to bypass it"
-            ) from exc
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-            tar.extractall(destination, filter="data")
+        archive = self._runtime_archive(
+            repository, include_python=False, managed_cache=managed_cache
+        )
+        self._extract_archive(archive, destination)
         elements = destination / "elements"
         if not elements.is_dir():
             raise HarnessError(
@@ -420,27 +419,10 @@ class PrairieLearnRepository:
         *,
         managed_cache: bool = False,
     ) -> MaterializedRuntime:
-        destination.mkdir(parents=True, exist_ok=True)
-        try:
-            archive = self._git.archive_runtime(
-                repository,
-                self.source.commit,
-                allow_lazy_fetch=True,
-            )
-        except _GitError as exc:
-            if not managed_cache:
-                raise HarnessError(
-                    "Unable to archive PrairieLearn runtime at revision "
-                    f"{self.source.commit} from {repository}: {exc}"
-                ) from exc
-            raise HarnessError(
-                "Unable to archive PrairieLearn runtime at revision "
-                f"{self.source.commit} from {repository}: {exc}. The managed cache "
-                f"uses {self.source.url}; supply --prairielearn-path with a Git "
-                f"repository containing revision {self.source.commit} to bypass it"
-            ) from exc
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
-            tar.extractall(destination, filter="data")
+        archive = self._runtime_archive(
+            repository, include_python=True, managed_cache=managed_cache
+        )
+        self._extract_archive(archive, destination)
         elements = destination / "elements"
         python_path = destination / "python"
         if not elements.is_dir() or not (python_path / "pyproject.toml").is_file():
@@ -449,6 +431,40 @@ class PrairieLearnRepository:
                 "required apps/prairielearn/python and elements directories"
             )
         return MaterializedRuntime(python_path=python_path, elements_path=elements)
+
+    def _runtime_archive(
+        self,
+        repository: Path,
+        *,
+        include_python: bool,
+        managed_cache: bool,
+    ) -> bytes:
+        kind = "runtime" if include_python else "elements"
+        try:
+            archive_method = (
+                self._git.archive_runtime
+                if include_python
+                else self._git.archive_elements
+            )
+            return archive_method(repository, self.source.commit, allow_lazy_fetch=True)
+        except _GitError as exc:
+            if not managed_cache:
+                raise HarnessError(
+                    f"Unable to archive PrairieLearn {kind} at revision "
+                    f"{self.source.commit} from {repository}: {exc}"
+                ) from exc
+            raise HarnessError(
+                f"Unable to archive PrairieLearn {kind} at revision "
+                f"{self.source.commit} from {repository}: {exc}. The managed cache "
+                f"uses {self.source.url}; supply --prairielearn-path with a Git "
+                f"repository containing revision {self.source.commit} to bypass it"
+            ) from exc
+
+    @staticmethod
+    def _extract_archive(archive: bytes, destination: Path) -> None:
+        destination.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
+            tar.extractall(destination, filter="data")
 
     def cached_commits(self) -> tuple[str, ...]:
         """Return exact revisions retained by this source cache."""
@@ -466,23 +482,7 @@ class PrairieLearnRepository:
     def runtime_ready_commits(self) -> frozenset[str]:
         """Return cached revisions whose two runtime subtrees were hydrated."""
 
-        try:
-            raw = json.loads(self.runtime_metadata_path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return frozenset()
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            return frozenset()
-        if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-            return frozenset()
-        commits = raw.get("commits")
-        if not isinstance(commits, list) or not all(
-            isinstance(commit, str)
-            and len(commit) == 40
-            and all(character in "0123456789abcdefABCDEF" for character in commit)
-            for commit in commits
-        ):
-            return frozenset()
-        return frozenset(commit.lower() for commit in commits)
+        return _runtime_ready_commits(self.runtime_metadata_path)
 
     def _mark_runtime_ready(self, commit: str) -> None:
         commits = sorted({*self.runtime_ready_commits(), commit.lower()})
@@ -534,9 +534,8 @@ def discover_managed_caches(
             raise HarnessError(
                 f"Unable to inspect managed PrairieLearn cache {repository_path}: {exc}"
             ) from exc
-        source = PrairieLearnSource(url, commits[0] if commits else "0" * 40)
-        managed = PrairieLearnRepository(source, cache_root=root, _git=git)
-        if managed.cache_path != repository_path:
+        expected_path = _cache_path(url, root)
+        if expected_path != repository_path:
             raise HarnessError(
                 f"Managed PrairieLearn cache {repository_path} does not match its "
                 f"origin {url!r}"
@@ -546,7 +545,9 @@ def discover_managed_caches(
                 url=url,
                 path=repository_path,
                 commits=commits,
-                runtime_ready=managed.runtime_ready_commits(),
+                runtime_ready=_runtime_ready_commits(
+                    repository_path.with_suffix(".runtime.json")
+                ),
             )
         )
     return tuple(caches)

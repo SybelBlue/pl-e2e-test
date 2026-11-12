@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Protocol
 
 _CACHE_REF_PREFIX = "refs/prairielearn-e2e/commits"
+_FULL_COMMIT = re.compile(r"[0-9a-fA-F]{40}")
 
 
 class _GitError(RuntimeError):
@@ -47,6 +49,7 @@ def _run(
     *,
     stdout: int | None = None,
     check: bool = True,
+    cwd: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     try:
@@ -55,6 +58,7 @@ def _run(
             check=check,
             stdout=stdout,
             stderr=subprocess.PIPE,
+            cwd=cwd,
             env=env,
         )
     except FileNotFoundError as exc:

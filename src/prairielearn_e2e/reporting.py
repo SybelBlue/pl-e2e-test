@@ -20,6 +20,7 @@ from typing import Any
 
 import pytest
 
+from ._git import _FULL_COMMIT
 from .discovery import LIFECYCLE_METHODS
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .runtime import PrairieLearnIdentity, current_identity
@@ -160,19 +161,10 @@ def write_empty_shard_report(
     shard: Shard,
     *,
     fuzz_seed: int | None = None,
-    prairielearn: PrairieLearnIdentity | None = None,
 ) -> None:
     """Write a successful report for a diff run that selected no questions."""
 
-    if prairielearn is None:
-        recorder = ShardReportRecorder(path=path, shard=shard, fuzz_seed=fuzz_seed)
-    else:
-        recorder = ShardReportRecorder(
-            path=path,
-            shard=shard,
-            fuzz_seed=fuzz_seed,
-            prairielearn=prairielearn,
-        )
+    recorder = ShardReportRecorder(path=path, shard=shard, fuzz_seed=fuzz_seed)
     recorder.set_collection((), ())
     recorder.write(0)
 
@@ -254,11 +246,10 @@ def _prairielearn_identity(value: Any, context: str) -> tuple[str, str, str]:
         or not isinstance(selector, str)
         or not selector
         or not isinstance(commit, str)
-        or len(commit) != 40
-        or any(character not in "0123456789abcdef" for character in commit)
+        or _FULL_COMMIT.fullmatch(commit) is None
     ):
         raise ReportError(f"{context} metadata is invalid")
-    return url, selector, commit
+    return url, selector, commit.lower()
 
 
 def _validate_reports(reports: Sequence[dict[str, Any]]) -> list[str]:

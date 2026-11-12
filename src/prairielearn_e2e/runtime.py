@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from ._git import _FULL_COMMIT, _GitError, _run
 from .config import load_config
 from .errors import HarnessError
 from .repository import (
@@ -23,7 +23,6 @@ _RUNTIME_ROOT_ENV = "PL_E2E_RUNTIME_ROOT"
 _RUNTIME_URL_ENV = "PL_E2E_RUNTIME_URL"
 _RUNTIME_SELECTOR_ENV = "PL_E2E_RUNTIME_SELECTOR"
 _RUNTIME_COMMIT_ENV = "PL_E2E_RUNTIME_COMMIT"
-_FULL_COMMIT = re.compile(r"[0-9a-fA-F]{40}")
 _FORWARDED_PATH_OPTIONS = frozenset(
     {
         "--config",
@@ -104,19 +103,21 @@ def _run_git(
     if cwd is not None and not cwd.is_dir():
         raise HarnessError(f"Git working directory does not exist: {cwd}")
     try:
-        return subprocess.run(
+        result = _run(
             ["git", *arguments],
-            cwd=cwd,
             check=check,
-            capture_output=True,
-            text=True,
+            stdout=subprocess.PIPE,
+            cwd=cwd,
             env={**os.environ, "GIT_NO_LAZY_FETCH": "1"} if cwd else None,
         )
-    except FileNotFoundError as exc:
-        raise HarnessError("Required command not found: git") from exc
-    except subprocess.CalledProcessError as exc:
-        detail = exc.stderr.strip() or f"exit status {exc.returncode}"
-        raise HarnessError(f"Git command failed: {detail}") from exc
+    except _GitError as exc:
+        raise HarnessError(str(exc)) from exc
+    return subprocess.CompletedProcess(
+        result.args,
+        result.returncode,
+        result.stdout.decode(errors="replace"),
+        result.stderr.decode(errors="replace"),
+    )
 
 
 def _remote_refs(url: str, patterns: Sequence[str]) -> dict[str, str]:
