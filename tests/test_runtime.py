@@ -144,7 +144,8 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     caller_cwd = Path.cwd()
-    options = runtime.RuntimeOptions(tmp_path, None, "latest", None)
+    selected = tmp_path / "PrairieLearn"
+    options = runtime.RuntimeOptions(tmp_path, None, "latest", selected)
     identity = runtime.PrairieLearnIdentity(
         "https://example.test/PrairieLearn.git", "latest", "a" * 40
     )
@@ -157,7 +158,7 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
         def materialize_runtime(
             self, destination: Path | None = None, clone_path: Path | None = None
         ) -> MaterializedRuntime:
-            assert clone_path is None
+            assert clone_path == selected
             assert destination is None
             destination = tmp_path / "runtime"
             python_path = destination / "python"
@@ -202,6 +203,7 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     ]
     assert kwargs["env"]["PL_E2E_RUNTIME_COMMIT"] == "a" * 40
     assert kwargs["env"]["PL_E2E_RUNTIME_ROOT"] == str(tmp_path / "runtime")
+    assert kwargs["env"]["PL_E2E_RUNTIME_SOURCE_PATH"] == str(selected)
     assert kwargs["cwd"] == caller_cwd
 
 
@@ -417,3 +419,30 @@ def test_active_runtime_accepts_its_exact_commit_selector(
         )
         is None
     )
+
+
+def test_active_override_validation_uses_the_bootstrapped_source_path(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    selected = tmp_path / "PrairieLearn"
+    context = runtime.RuntimeContext(
+        runtime.PrairieLearnIdentity("https://example.test/pl.git", "latest", "a" * 40),
+        tmp_path / "runtime",
+        selected,
+    )
+    options = runtime.RuntimeOptions(tmp_path, None, "a" * 40, selected)
+    monkeypatch.setattr(
+        runtime,
+        "resolve_identity",
+        lambda options: pytest.fail("active override validation must not run Git"),
+    )
+
+    runtime.validate_active_runtime(context, options)
+
+    with pytest.raises(HarnessError, match="does not match requested selector"):
+        runtime.validate_active_runtime(
+            context,
+            runtime.RuntimeOptions(
+                tmp_path, None, "a" * 40, tmp_path / "other-repository"
+            ),
+        )

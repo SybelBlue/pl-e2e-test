@@ -23,6 +23,7 @@ _RUNTIME_ROOT_ENV = "PL_E2E_RUNTIME_ROOT"
 _RUNTIME_URL_ENV = "PL_E2E_RUNTIME_URL"
 _RUNTIME_SELECTOR_ENV = "PL_E2E_RUNTIME_SELECTOR"
 _RUNTIME_COMMIT_ENV = "PL_E2E_RUNTIME_COMMIT"
+_RUNTIME_SOURCE_PATH_ENV = "PL_E2E_RUNTIME_SOURCE_PATH"
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +44,7 @@ class PrairieLearnIdentity:
 class RuntimeContext:
     identity: PrairieLearnIdentity
     root: Path
+    source_path: Path | None
 
     @property
     def python_path(self) -> Path:
@@ -73,8 +75,11 @@ def active_runtime() -> RuntimeContext | None:
     if not url or not selector or not commit or _FULL_COMMIT.fullmatch(commit) is None:
         raise HarnessError("PrairieLearn runtime environment is incomplete")
     runtime_root = Path(root).resolve()
+    source_path = os.environ.get(_RUNTIME_SOURCE_PATH_ENV)
     context = RuntimeContext(
-        PrairieLearnIdentity(url, selector, commit.lower()), runtime_root
+        PrairieLearnIdentity(url, selector, commit.lower()),
+        runtime_root,
+        Path(source_path).resolve() if source_path else None,
     )
     if not (context.python_path / "pyproject.toml").is_file():
         raise HarnessError(
@@ -258,10 +263,9 @@ def validate_active_runtime(runtime: RuntimeContext, options: RuntimeOptions) ->
     """Reject options that request a different runtime than the inherited one."""
 
     if options.prairielearn_path is not None:
-        requested = resolve_identity(options)
         matches = (
-            requested.url == runtime.identity.url
-            and requested.commit == runtime.identity.commit
+            runtime.source_path == options.prairielearn_path
+            and runtime_matches_selector(runtime, options.selector)
         )
     else:
         matches = runtime_matches_selector(runtime, options.selector)
@@ -318,6 +322,10 @@ def bootstrap_command(
         _RUNTIME_SELECTOR_ENV: identity.selector,
         _RUNTIME_COMMIT_ENV: identity.commit,
     }
+    if options.prairielearn_path is not None:
+        environment[_RUNTIME_SOURCE_PATH_ENV] = os.fspath(options.prairielearn_path)
+    else:
+        environment.pop(_RUNTIME_SOURCE_PATH_ENV, None)
     try:
         result = subprocess.run(
             [
