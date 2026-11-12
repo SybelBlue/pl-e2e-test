@@ -110,6 +110,13 @@ def _course_root(config: pytest.Config) -> Path:
 def pytest_configure(config: pytest.Config) -> None:
     global _active_recorder
 
+    selected_version = cast(str | None, config.getoption("prairielearn_version"))
+    if selected_version is not None and active_runtime() is None:
+        raise pytest.UsageError(
+            "--prairielearn-version requires the pl-e2e-test launcher so the "
+            "selected PrairieLearn Python package and elements can be activated"
+        )
+
     expected_error_audit = ExpectedErrorAudit()
     config.stash[_EXPECTED_ERROR_AUDIT_KEY] = expected_error_audit
 

@@ -21,6 +21,7 @@ class FakeConfig:
             "fuzz_seed": 12345,
             "seed_replay_command": "pl-e2e-test",
             "prairielearn_path": prairielearn_path,
+            "prairielearn_version": None,
             "seed_count": 1,
             "shard": None,
             "shard_report": None,
@@ -105,6 +106,14 @@ def test_sharded_random_fuzzing_requires_shared_seed() -> None:
     config.options["shard"] = Shard(1, 2)
 
     with pytest.raises(pytest.UsageError, match="explicit shared --fuzz-seed"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_direct_pytest_rejects_unactivated_prairielearn_version() -> None:
+    config = FakeConfig(None)
+    config.options["prairielearn_version"] = "main"
+
+    with pytest.raises(pytest.UsageError, match="requires the pl-e2e-test launcher"):
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 
