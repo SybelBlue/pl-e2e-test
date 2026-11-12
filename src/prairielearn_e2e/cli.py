@@ -532,6 +532,8 @@ _PYTEST_PRESENTATION_OPTIONS = {
     "--no-header",
     "--no-summary",
 }
+_PYTEST_COMBINABLE_SHORT_FLAGS = {"q", "v", "s", "x", "l"}
+_PYTEST_PRESENTATION_SHORT_FLAGS = {"q", "v", "r", "s"}
 
 
 def _presentation_option(arguments: Sequence[str]) -> str | None:
@@ -540,9 +542,11 @@ def _presentation_option(arguments: Sequence[str]) -> str | None:
         if option in _PYTEST_PRESENTATION_OPTIONS:
             return option
         if argument.startswith("-") and not argument.startswith("--"):
-            for flag in ("q", "v", "r", "s"):
-                if flag in argument[1:]:
+            for flag in argument[1:]:
+                if flag in _PYTEST_PRESENTATION_SHORT_FLAGS:
                     return f"-{flag}"
+                if flag not in _PYTEST_COMBINABLE_SHORT_FLAGS:
+                    break
     return None
 
 

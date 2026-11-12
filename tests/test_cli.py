@@ -143,6 +143,37 @@ def test_pytest_presentation_options_point_to_native_flags(
     assert "global --quiet, --verbose, and --color" in error
 
 
+@pytest.mark.parametrize(
+    "pytest_option",
+    [
+        "-pno:randomly",
+        "-Wignore::DeprecationWarning",
+        "-kslow",
+        "-oconsole_output_style=classic",
+    ],
+)
+def test_pytest_options_with_presentation_letters_are_forwarded(
+    monkeypatch: pytest.MonkeyPatch, pytest_option: str
+) -> None:
+    forwarded: list[tuple[str, ...]] = []
+
+    def fake_run(
+        arguments: list[str],
+        *,
+        pytest_args: tuple[str, ...],
+        course_root: Path | None,
+        context: object,
+    ) -> int:
+        del arguments, course_root, context
+        forwarded.append(pytest_args)
+        return 0
+
+    monkeypatch.setattr(runner, "run_tests", fake_run)
+
+    assert cli.main(["run", "--", pytest_option]) == 0
+    assert forwarded == [(pytest_option,)]
+
+
 @pytest.mark.parametrize("pytest_option", ["--help", "--version"])
 def test_explicit_pytest_information_flags_do_not_bootstrap(
     monkeypatch: pytest.MonkeyPatch,
