@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 from rich.text import Text
 
+from ._options import scan_options
 from .fuzz import (
     DIFF_SELECTION_ENV,
     DiffSelection,
@@ -88,27 +89,15 @@ def _arguments(arguments: Sequence[str], command: str) -> tuple[list[str], int |
             raise ValueError(
                 "use course_root or the working directory to select a course"
             )
+    native = arguments[: arguments.index("--")] if "--" in arguments else arguments
+    values = scan_options(native, {"--fuzz-seed"})
+    fuzz_seeds = "--fuzz-seeds" in native
     seed: int | None = None
-    fuzz_seeds = False
-    index = 0
-    while index < len(arguments):
-        token = arguments[index]
-        if token == "--fuzz-seeds":
-            fuzz_seeds = True
-        elif token == "--fuzz-seed":
-            index += 1
-            if index >= len(arguments):
-                raise ValueError("--fuzz-seed requires a value")
-            try:
-                seed = int(arguments[index])
-            except ValueError:
-                raise ValueError("--fuzz-seed must be an integer") from None
-        elif token.startswith("--fuzz-seed="):
-            try:
-                seed = int(token.split("=", 1)[1])
-            except ValueError:
-                raise ValueError("--fuzz-seed must be an integer") from None
-        index += 1
+    if "--fuzz-seed" in values:
+        try:
+            seed = int(values["--fuzz-seed"])
+        except ValueError:
+            raise ValueError("--fuzz-seed must be an integer") from None
     if seed is None and (command == "diff" or fuzz_seeds):
         seed = secrets.randbits(64)
         arguments.extend(("--fuzz-seed", str(seed)))

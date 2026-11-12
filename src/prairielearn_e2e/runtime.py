@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ._git import _FULL_COMMIT, _GitError, _run
+from ._options import scan_options
 from .config import load_config
 from .errors import HarnessError
 from .repository import (
@@ -236,38 +237,23 @@ def runtime_options(
 ) -> RuntimeOptions:
     """Read runtime-related options without consuming ordinary pytest arguments."""
 
-    values: dict[str, str] = {}
-    names = {
-        "--course-root": "course_root",
-        "--config": "config_path",
-        "--prairielearn-version": "prairielearn_version",
-        "--prairielearn-path": "prairielearn_path",
-    }
-    index = 0
-    while index < len(arguments):
-        token = arguments[index]
-        option, separator, inline = token.partition("=")
-        destination = names.get(option)
-        if destination is None:
-            index += 1
-            continue
-        if separator:
-            value = inline
-        else:
-            index += 1
-            if index >= len(arguments):
-                raise ValueError(f"argument {option}: expected one argument")
-            value = arguments[index]
-        values[destination] = value
-        index += 1
+    values = scan_options(
+        arguments,
+        {
+            "--course-root",
+            "--config",
+            "--prairielearn-version",
+            "--prairielearn-path",
+        },
+    )
 
-    selected_root = values.get("course_root")
-    config_value = values.get("config_path")
-    path_value = values.get("prairielearn_path")
+    selected_root = values.get("--course-root")
+    config_value = values.get("--config")
+    path_value = values.get("--prairielearn-path")
     root = Path(selected_root or course_root or Path.cwd()).resolve()
     config_path = Path(config_value) if config_value is not None else None
     config = load_config(config_path, course_root=root)
-    selector = values.get("prairielearn_version") or config.prairielearn_version
+    selector = values.get("--prairielearn-version") or config.prairielearn_version
     return RuntimeOptions(
         course_root=root,
         config_path=config_path,

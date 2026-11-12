@@ -166,6 +166,14 @@ def test_pytest_argument_without_boundary_is_a_cli_error(
     assert "pytest arguments must follow `--`" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("seed_count", ["0", str(2**32 + 1)])
+def test_diff_seed_count_bounds_are_validated_once_at_the_argument_builder(
+    seed_count: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main(["diff", "--seed-count", seed_count]) == 2
+    assert "--seed-count must be between 1 and 4294967296" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(
     "pytest_option",
     ["-q", "-vv", "-xq", "--tb=short", "-rA", "--color=yes", "-s"],

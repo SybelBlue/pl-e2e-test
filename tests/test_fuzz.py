@@ -36,14 +36,6 @@ def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     )
 
 
-def test_seed_count_validation() -> None:
-    assert fuzz.positive_integer("1") == 1
-    with pytest.raises(ValueError, match="at least 1"):
-        fuzz.positive_integer("0")
-    with pytest.raises(ValueError, match="must not exceed"):
-        fuzz.positive_integer(str(2**32 + 1))
-
-
 def test_runtime_option_abbreviations_are_not_consumed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

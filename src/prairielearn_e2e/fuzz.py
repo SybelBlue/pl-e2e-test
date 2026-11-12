@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ._options import scan_options
 from .discovery import variant_seeds
 from .errors import HarnessError
 from .reporting import write_empty_shard_report
@@ -308,35 +309,11 @@ def inherited_diff_selection(
     return DiffSelection(question_paths, full_run_files)
 
 
-def positive_integer(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise ValueError("must be at least 1")
-    if parsed > 2**32:
-        raise ValueError("must not exceed 2**32")
-    return parsed
-
-
 def parse_diff_references(arguments: Sequence[str]) -> tuple[str, str]:
     """Read exact ``--base`` and ``--head`` options while ignoring other tokens."""
 
-    values = {"--base": "main", "--head": "HEAD"}
-    index = 0
-    while index < len(arguments):
-        token = arguments[index]
-        option, separator, inline = token.partition("=")
-        if option not in values:
-            index += 1
-            continue
-        if separator:
-            values[option] = inline
-        else:
-            index += 1
-            if index >= len(arguments):
-                raise ValueError(f"{option} requires a value")
-            values[option] = arguments[index]
-        index += 1
-    return values["--base"], values["--head"]
+    values = scan_options(arguments, {"--base", "--head"})
+    return values.get("--base", "main"), values.get("--head", "HEAD")
 
 
 def run_diff(
@@ -356,13 +333,29 @@ def run_diff(
 ) -> int:
     """Execute the typed implementation of the ``diff`` command."""
 
-    if seed_count < 1 or seed_count > 2**32:
-        raise ValueError("seed_count must be between 1 and 4294967296")
     if shard_report is not None and shard is None:
         raise ValueError("--shard-report requires --shard")
     if shard is not None and fuzz_seed is None:
         raise ValueError("sharded fuzz runs require an explicit shared --fuzz-seed")
     ui = context or CliContext()
+    from .cli import _diff_arguments, _runtime_arguments
+
+    raw_arguments = _runtime_arguments(
+        course_root=course_root,
+        config=config,
+        prairielearn_path=prairielearn_path,
+        prairielearn_version=prairielearn_version,
+    )
+    raw_arguments.extend(
+        _diff_arguments(
+            base=base,
+            head=head,
+            seed_count=seed_count,
+            fuzz_seed=fuzz_seed,
+            shard=str(shard) if shard is not None else None,
+            shard_report=shard_report,
+        )
+    )
     repository_root = (
         course_root.resolve()
         if course_root is not None
@@ -374,22 +367,6 @@ def run_diff(
     selection_environment = serialize_diff_selection(
         selection, base, head, repository_root
     )
-
-    raw_arguments = ["--base", base, "--head", head, "--seed-count", str(seed_count)]
-    if course_root is not None:
-        raw_arguments.extend(("--course-root", os.fspath(course_root)))
-    if config is not None:
-        raw_arguments.extend(("--config", os.fspath(config)))
-    if prairielearn_path is not None:
-        raw_arguments.extend(("--prairielearn-path", os.fspath(prairielearn_path)))
-    if prairielearn_version is not None:
-        raw_arguments.extend(("--prairielearn-version", prairielearn_version))
-    if fuzz_seed is not None:
-        raw_arguments.extend(("--fuzz-seed", str(fuzz_seed)))
-    if shard is not None:
-        raw_arguments.extend(("--shard", str(shard)))
-    if shard_report is not None:
-        raw_arguments.extend(("--shard-report", os.fspath(shard_report)))
 
     question_paths = list(selection.question_paths)
     if not question_paths:
