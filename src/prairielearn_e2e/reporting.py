@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 from rich.text import Text
 
 from ._git import _FULL_COMMIT
@@ -451,6 +451,7 @@ def _expected_error_audit(
 
 def _sections(phases: Iterable[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
     result: list[tuple[str, str]] = []
+    seen: set[tuple[str, str]] = set()
     for phase in phases:
         for section in _expect_list(phase.get("sections", []), "report sections"):
             if (
@@ -458,7 +459,10 @@ def _sections(phases: Iterable[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
                 and len(section) == 2
                 and all(isinstance(value, str) for value in section)
             ):
-                result.append((section[0], section[1]))
+                value = (section[0], section[1])
+                if value not in seen:
+                    result.append(value)
+                    seen.add(value)
     return tuple(result)
 
 
@@ -594,20 +598,42 @@ def _print_terminal(
     warnings: Sequence[str],
     *,
     context: CliContext | None = None,
+    verbose_results: bool = True,
 ) -> None:
     ui = context or CliContext()
+    if ui.verbose == 1 and verbose_results:
+        grouped: dict[str, list[str]] = defaultdict(list)
+        for result in results:
+            grouped[_variant_label(result.nodeid)].append(result.outcome)
+        for label, outcomes in grouped.items():
+            outcome = next(
+                (
+                    name
+                    for name in ("error", "failed", "xpassed", "xfailed", "skipped")
+                    if name in outcomes
+                ),
+                "passed",
+            )
+            ui.out.print(
+                Text.assemble((outcome.upper(), _outcome_style(outcome)), f" {label}")
+            )
     for result in results:
         failed = result.outcome in {"failed", "error"}
         if failed:
             ui.out.rule(
-                Text.assemble(
-                    (result.outcome.upper(), "bold red"), f" {result.nodeid}"
-                )
+                Text.assemble((result.outcome.upper(), "bold red"), f" {result.nodeid}")
             )
             if result.detail:
                 ui.out.print(result.detail, markup=False)
         elif ui.verbose < 2:
             continue
+        elif verbose_results:
+            ui.out.print(
+                Text.assemble(
+                    (result.outcome.upper(), _outcome_style(result.outcome)),
+                    f" {result.nodeid}",
+                )
+            )
         for heading, content in result.sections:
             ui.out.rule(heading)
             ui.out.print(content, markup=False)
@@ -624,9 +650,7 @@ def _print_terminal(
         ui.out.rule("short test summary info")
         for result in noteworthy:
             style = (
-                "bold red"
-                if result.outcome in {"failed", "error"}
-                else "bold yellow"
+                "bold red" if result.outcome in {"failed", "error"} else "bold yellow"
             )
             ui.out.print(
                 Text.assemble(
@@ -636,11 +660,12 @@ def _print_terminal(
     duration = sum(result.duration for result in results)
     if ui.quiet < 2:
         failed = any(result.outcome in {"failed", "error"} for result in results)
-        ui.out.rule(
+        ui.out.print(
             Text(
                 f"{_summary(results)}; combined test time: {duration:.2f}s",
                 style="bold red" if failed else "bold green",
-            )
+            ),
+            soft_wrap=True,
         )
 
 
@@ -670,7 +695,7 @@ class NativeReporter:
         self.variant_completed: Counter[str] = Counter()
         self.variant_outcomes: dict[str, list[str]] = defaultdict(list)
         self.progress: Progress | None = None
-        self.progress_task: int | None = None
+        self.progress_task: TaskID | None = None
 
     @pytest.hookimpl(trylast=True)
     def pytest_configure(self, config: pytest.Config) -> None:
@@ -681,6 +706,15 @@ class NativeReporter:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.nodeids = [item.nodeid for item in session.items]
         self.variant_totals.update(_variant_label(nodeid) for nodeid in self.nodeids)
+        if self.context.verbose:
+            from .pytest_plugin import pytest_report_header
+
+            try:
+                header = pytest_report_header(session.config)
+            except ValueError:
+                header = None
+            if header:
+                self.context.out.print(header, style="dim", markup=False)
         if self.context.quiet:
             return
         total = len(self.nodeids)
@@ -753,14 +787,18 @@ class NativeReporter:
                 "passed",
             )
             self.context.out.print(
-                Text.assemble(
-                    (outcome.upper(), _outcome_style(outcome)), f" {label}"
-                )
+                Text.assemble((outcome.upper(), _outcome_style(outcome)), f" {label}")
             )
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         self.reports.append(serialize_pytest_report(report))
-        if report.when == "teardown" or report.nodeid not in self.nodeids:
+        new_node = report.nodeid not in self.nodeids
+        if new_node:
+            self.nodeids.append(report.nodeid)
+            self.variant_totals[_variant_label(report.nodeid)] += 1
+            if self.progress is not None and self.progress_task is not None:
+                self.progress.update(self.progress_task, total=len(self.nodeids))
+        if report.when == "teardown" or new_node:
             self._complete(report.nodeid)
 
     def pytest_collectreport(self, report: pytest.CollectReport) -> None:
@@ -808,7 +846,11 @@ class NativeReporter:
             "collection_errors": self.collection_errors,
             "internal_errors": self.internal_errors,
             "interrupted": self.interrupted,
-            "exit_status": int(session.exitstatus),
+            "exit_status": (
+                0
+                if session.exitstatus == pytest.ExitCode.NO_TESTS_COLLECTED
+                else int(session.exitstatus)
+            ),
         }
         results.extend(
             _session_errors(
@@ -819,6 +861,7 @@ class NativeReporter:
             results,
             sorted(set(self.warning_messages)),
             context=self.context,
+            verbose_results=False,
         )
 
 

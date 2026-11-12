@@ -15,18 +15,29 @@ ColorChoice = Literal["auto", "always", "never"]
 
 
 def _forced_color() -> bool:
-    return bool(os.environ.get("FORCE_COLOR") or os.environ.get("CLICOLOR_FORCE"))
+    return any(
+        os.environ.get(name, "") not in {"", "0"}
+        for name in ("FORCE_COLOR", "CLICOLOR_FORCE")
+    )
 
 
 def make_console(*, color: ColorChoice = "auto", stderr: bool = False) -> Console:
     """Create a Rich console with uv-compatible color environment handling."""
 
-    no_color = bool(os.environ.get("NO_COLOR")) or color == "never"
-    if no_color:
+    if color == "never":
+        no_color = True
         force_terminal: bool | None = False
-    elif color == "always" or _forced_color():
+    elif color == "always":
+        no_color = False
+        force_terminal = True
+    elif os.environ.get("NO_COLOR"):
+        no_color = True
+        force_terminal = False
+    elif _forced_color():
+        no_color = False
         force_terminal = True
     else:
+        no_color = False
         force_terminal = None
     return Console(
         stderr=stderr,
@@ -64,14 +75,10 @@ class CliContext:
         return self.error_console
 
     def error(self, message: str, *, tip: str | None = None) -> None:
-        self.err.print(
-            Text.assemble(("error: ", "bold red"), message), soft_wrap=True
-        )
+        self.err.print(Text.assemble(("error: ", "bold red"), message), soft_wrap=True)
         if tip:
             self.err.print()
-            self.err.print(
-                Text.assemble(("  tip: ", "bold cyan"), tip), soft_wrap=True
-            )
+            self.err.print(Text.assemble(("  tip: ", "bold cyan"), tip), soft_wrap=True)
 
     def global_arguments(self) -> list[str]:
         """Return canonical global flags for a re-executed child command."""

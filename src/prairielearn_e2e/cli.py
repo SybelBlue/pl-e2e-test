@@ -523,6 +523,7 @@ _PYTEST_PRESENTATION_OPTIONS = {
     "-s",
     "--capture",
     "--show-capture",
+    "--disable-warnings",
     "--no-header",
     "--no-summary",
 }
@@ -533,12 +534,10 @@ def _presentation_option(arguments: Sequence[str]) -> str | None:
         option = argument.split("=", 1)[0]
         if option in _PYTEST_PRESENTATION_OPTIONS:
             return option
-        if argument.startswith("-q") and set(argument[1:]) == {"q"}:
-            return argument
-        if argument.startswith("-v") and set(argument[1:]) == {"v"}:
-            return argument
-        if argument.startswith("-r") and len(argument) > 2:
-            return argument
+        if argument.startswith("-") and not argument.startswith("--"):
+            for flag in ("q", "v", "r", "s"):
+                if flag in argument[1:]:
+                    return f"-{flag}"
     return None
 
 
@@ -558,7 +557,7 @@ def _launch(
     verbose
         Add per-variant detail; repeat for per-check detail.
     color
-        Control colored terminal output.
+        Control colored terminal output: auto, always, or never.
     """
     if quiet and verbose:
         raise CliUsageError("--quiet and --verbose cannot be used together")
@@ -583,9 +582,10 @@ def _launch(
                 "--e2ediffignore has been removed",
                 tip="Configure ignore patterns with tool.pl-e2e-test.diffignore.",
             )
+        command_name = getattr(command, "__name__", "run").replace("_", " ")
         raise CliUsageError(
             "pytest arguments must follow `--`",
-            tip="Use `pl-e2e-test run [OPTIONS] -- [PYTEST OPTIONS]`.",
+            tip=(f"Use `pl-e2e-test {command_name} [OPTIONS] -- [PYTEST OPTIONS]`."),
         )
     presentation = _presentation_option(pytest_args)
     if presentation is not None and not any(
@@ -632,13 +632,11 @@ def _normalize_global_options(arguments: Sequence[str]) -> list[str]:
     index = 0
     while index < len(native):
         token = native[index]
-        if token in {"--quiet", "--verbose"} or (
-            len(token) > 1
-            and token[0] == "-"
-            and set(token[1:]) in ({"q"}, {"v"})
+        if (
+            token in {"--quiet", "--verbose"}
+            or (len(token) > 1 and token[0] == "-" and set(token[1:]) in ({"q"}, {"v"}))
+            or token.startswith("--color=")
         ):
-            globals_.append(token)
-        elif token.startswith("--color="):
             globals_.append(token)
         elif token == "--color" and index + 1 < len(native):
             globals_.extend((token, native[index + 1]))
@@ -658,7 +656,19 @@ def _print_cli_error(
     else:
         message, tip = split_error_tip(str(exc))
         chain = exc.command_chain or ()
-    if not tip and arguments and arguments[0].startswith("-"):
+    first_option = arguments[0].split("=", 1)[0] if arguments else ""
+    global_option = first_option in {
+        "-h",
+        "--help",
+        "-V",
+        "--version",
+        "-q",
+        "--quiet",
+        "-v",
+        "--verbose",
+        "--color",
+    } or (first_option.startswith("-") and set(first_option[1:]) in ({"q"}, {"v"}))
+    if not tip and first_option.startswith("-") and not global_option:
         tip = "Test runs now require `pl-e2e-test run`; pass pytest options after `--`."
     context.error(message, tip=tip)
     context.err.print()

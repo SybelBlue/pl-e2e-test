@@ -80,6 +80,17 @@ repeatable global `-q` or `-v` flags and `--color auto|always|never`; pytest
 presentation flags such as `-q`, `-v`, `--tb`, `-r`, `--color`, and `-s` are rejected
 after `--`. `NO_COLOR`, `FORCE_COLOR`, and `CLICOLOR_FORCE` are also honored.
 
+To preview the terminal UX without a PrairieLearn course or network access, run:
+
+```sh
+uv run python scripts/demo_cli.py
+uv run python scripts/demo_cli.py --color always mixed verbose cli-error
+uv run python scripts/demo_cli.py --list
+```
+
+The demo covers help and CLI errors plus passing, failing, skipped, xfailed/xpassed,
+warning, collection-error, empty-selection, quiet, and verbose test output.
+
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
 zero. Question metadata with `singleVariant: true` always uses seed zero.
@@ -260,8 +271,14 @@ Cache use refreshes each repository or hydrated runtime's last-use timestamp. Wh
 the managed cache is used, unlocked items that have been idle for more than 30 days are
 removed automatically across all configured PrairieLearn sources.
 
+Read the effective configured selector without resolving it or contacting the network:
+
+```sh
+uv run pl-e2e-test version
+```
+
 Set `tool.pl-e2e-test.prairielearnVersion` in an existing `pyproject.toml` to a full
-commit or PrairieLearn release tag with:
+commit or verified PrairieLearn release tag with:
 
 ```sh
 uv run pl-e2e-test version 3.2.0

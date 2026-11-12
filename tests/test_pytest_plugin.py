@@ -1,12 +1,16 @@
 from __future__ import annotations
 
+import io
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from rich.console import Console
 
 from prairielearn_e2e import pytest_plugin
+from prairielearn_e2e.reporting import NativeReporter
 from prairielearn_e2e.sharding import Shard
+from prairielearn_e2e.ui import CliContext
 
 pytest_plugins = ("pytester",)
 
@@ -325,3 +329,135 @@ def test_serial_expected_error_audit_is_suppressed_after_a_test_failure(
 
     result.assert_outcomes(failed=1)
     assert "Expected upstream error was not observed" not in result.stdout.str()
+
+
+def _native_context(
+    output: io.StringIO, *, quiet: int = 0, verbose: int = 0, terminal: bool = False
+) -> CliContext:
+    console = Console(file=output, force_terminal=terminal, width=120)
+    return CliContext(
+        quiet=quiet,
+        verbose=verbose,
+        console=console,
+        error_console=console,
+    )
+
+
+def test_native_reporter_renders_normalized_outcomes_without_pytest_ui(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        import warnings
+        import pytest
+
+        def test_pass():
+            print("passing capture stays hidden")
+
+        def test_fail():
+            print("captured failure")
+            assert 1 == 2
+
+        @pytest.mark.skip(reason="not available")
+        def test_skip():
+            pass
+
+        @pytest.mark.xfail(reason="known")
+        def test_xfail():
+            assert False
+
+        @pytest.mark.xfail(reason="unexpected")
+        def test_xpass():
+            pass
+
+        def test_warning():
+            warnings.warn("native warning", UserWarning)
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        plugins=[NativeReporter(_native_context(output))]
+    )
+
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    rendered = output.getvalue()
+    assert "Running 6 tests" in rendered
+    assert "captured failure" in rendered
+    assert "passing capture stays hidden" not in rendered
+    assert "native warning" in rendered
+    assert "1 failed, 2 passed, 1 skipped, 1 xfailed, 1 xpassed" in rendered
+    assert "test session starts" not in rendered
+    assert "collected 6 items" not in rendered
+    assert "\r" not in rendered
+
+
+def test_native_reporter_double_quiet_is_silent_on_success(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile("def test_pass(): pass")
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        plugins=[NativeReporter(_native_context(output, quiet=2))]
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    assert output.getvalue() == ""
+
+
+def test_native_reporter_double_verbose_shows_all_capture(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        def test_pass():
+            print("visible verbose capture")
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        plugins=[NativeReporter(_native_context(output, verbose=2))]
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    rendered = output.getvalue()
+    assert "PASSED" in rendered
+    assert "visible verbose capture" in rendered
+
+
+def test_native_reporter_handles_empty_selection(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile("def test_pass(): pass")
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        "-k",
+        "does-not-exist",
+        plugins=[NativeReporter(_native_context(output))],
+    )
+
+    assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+    rendered = output.getvalue()
+    assert "Running 0 tests" in rendered
+    assert "no tests ran" in rendered
+    assert "pytest exited with status" not in rendered
+
+
+def test_native_reporter_renders_collection_errors(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile("def test_broken(:\n    pass")
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        plugins=[NativeReporter(_native_context(output))]
+    )
+
+    assert result.ret == pytest.ExitCode.INTERRUPTED
+    rendered = output.getvalue()
+    assert "SyntaxError" in rendered
+    assert "ERROR" in rendered
+    assert "test session starts" not in rendered

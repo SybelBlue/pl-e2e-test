@@ -374,6 +374,7 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
                 "2",
                 "--fuzz-seed",
                 "9876",
+                "-v",
             ]
         )
         == 0

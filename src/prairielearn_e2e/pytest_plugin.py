@@ -103,7 +103,7 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     )
     group.addoption(
         "--seed-replay-command",
-        default="pl-e2e-test",
+        default="pl-e2e-test run",
         metavar="COMMAND",
         help="command shown in fuzz-seed replay instructions",
     )

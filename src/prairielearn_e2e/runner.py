@@ -64,10 +64,12 @@ def run_tests(
     pytest_arguments.extend(forwarded)
     pytest_arguments.extend(pytest_forwarded)
     plugins: list[object] = [pytest_plugin]
+    native_reporter: NativeReporter | None = None
     if not pytest_information:
-        plugins.append(NativeReporter(ui))
+        native_reporter = NativeReporter(ui)
+        plugins.append(native_reporter)
     status = pytest.main(pytest_arguments, plugins=plugins)
-    if status == pytest.ExitCode.INTERRUPTED:
+    if native_reporter is not None and native_reporter.interrupted:
         return 130
     return int(status)
 

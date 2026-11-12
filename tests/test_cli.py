@@ -131,7 +131,8 @@ def test_pytest_argument_without_boundary_is_a_cli_error(
 
 
 @pytest.mark.parametrize(
-    "pytest_option", ["-q", "-vv", "--tb=short", "-rA", "--color=yes", "-s"]
+    "pytest_option",
+    ["-q", "-vv", "-xq", "--tb=short", "-rA", "--color=yes", "-s"],
 )
 def test_pytest_presentation_options_point_to_native_flags(
     pytest_option: str, capsys: pytest.CaptureFixture[str]
@@ -165,11 +166,35 @@ def test_quiet_and_verbose_are_mutually_exclusive(
     assert "cannot be used together" in capsys.readouterr().err
 
 
+def test_invalid_global_value_does_not_show_run_migration_tip(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["--color", "invalid", "run"]) == 2
+    error = capsys.readouterr().err
+    assert "Choose from" in error
+    assert "Test runs now require" not in error
+
+
 def test_help_color_policy(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     monkeypatch.delenv("NO_COLOR", raising=False)
     assert cli.main(["--color", "always", "--help"]) == 0
+    assert "\x1b[" in capsys.readouterr().out
+
+    assert cli.main(["--color", "never", "--help"]) == 0
+    assert "\x1b[" not in capsys.readouterr().out
+
+    monkeypatch.setenv("NO_COLOR", "1")
+    assert cli.main(["--color", "always", "--help"]) == 0
+    assert "\x1b[" in capsys.readouterr().out
+
+    assert cli.main(["--color", "auto", "--help"]) == 0
+    assert "\x1b[" not in capsys.readouterr().out
+
+    monkeypatch.delenv("NO_COLOR")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    assert cli.main(["--color", "auto", "--help"]) == 0
     assert "\x1b[" in capsys.readouterr().out
 
     assert cli.main(["--color", "never", "--help"]) == 0

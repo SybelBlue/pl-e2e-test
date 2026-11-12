@@ -427,7 +427,7 @@ def run_diff(
     if fuzz_seed is None:
         fuzz_seed = secrets.randbits(64)
     seeds = variant_seeds({}, seed_count, fuzz_seed)
-    if ui.quiet == 0:
+    if ui.verbose:
         ui.out.print(f"E2E fuzz seed: {fuzz_seed}")
         ui.out.print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
     replay_arguments = ["pl-e2e-test", "diff", "--fuzz-seed", str(fuzz_seed)]
@@ -436,12 +436,8 @@ def run_diff(
         replay_arguments.extend(("--config", os.fspath(config)))
         test_arguments.extend(("--config", os.fspath(config)))
     if prairielearn_path is not None:
-        replay_arguments.extend(
-            ("--prairielearn-path", os.fspath(prairielearn_path))
-        )
-        test_arguments.extend(
-            ("--prairielearn-path", os.fspath(prairielearn_path))
-        )
+        replay_arguments.extend(("--prairielearn-path", os.fspath(prairielearn_path)))
+        test_arguments.extend(("--prairielearn-path", os.fspath(prairielearn_path)))
     runtime = active_runtime()
     assert runtime is not None
     replay_arguments = pin_prairielearn_version(
@@ -453,7 +449,7 @@ def run_diff(
         test_arguments.extend(("--shard", str(shard)))
     if shard_report is not None:
         test_arguments.extend(("--shard-report", os.fspath(shard_report)))
-    if ui.quiet == 0:
+    if ui.verbose:
         ui.out.print(f"Replay with: {shlex.join(replay_arguments)}", soft_wrap=True)
 
     test_arguments.extend(

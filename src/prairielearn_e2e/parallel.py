@@ -205,14 +205,15 @@ def run_parallel(
     replay_invocation.extend(replay_arguments)
     if pytest_forwarded:
         replay_invocation.extend(("--", *pytest_forwarded))
-    if seed is not None and ui.quiet == 0:
+    if seed is not None and ui.verbose:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
-    if ui.quiet == 0:
+    if ui.verbose:
         console.print(
             f"Replay without sharding: {shlex.join(replay_invocation)}",
             markup=False,
             soft_wrap=True,
         )
+    if ui.quiet == 0:
         console.print(f"Running {shard_count} shards in parallel", markup=False)
 
     with TemporaryDirectory(prefix="pl-e2e-shards-") as temporary, ExitStack() as stack:
@@ -227,9 +228,7 @@ def run_parallel(
         )
         with progress:
             try:
-                task = progress.add_task(
-                    f"Shards 0/{shard_count}", total=shard_count
-                )
+                task = progress.add_task(f"Shards 0/{shard_count}", total=shard_count)
                 for index in range(1, shard_count + 1):
                     child = _Child(
                         index,

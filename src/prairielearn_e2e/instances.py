@@ -112,7 +112,9 @@ def show_instances(
             (cache for cache in caches if cache.url == installed.url), None
         )
         cached = current_cache.commits if current_cache is not None else ()
-        ready = current_cache.runtime_ready if current_cache is not None else frozenset()
+        ready = (
+            current_cache.runtime_ready if current_cache is not None else frozenset()
+        )
         configured_url = installed.url
         configured_location = os.fspath(managed.cache_path)
         if _FULL_COMMIT.fullmatch(selector):

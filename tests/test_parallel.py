@@ -337,7 +337,11 @@ def test_real_shards_match_serial_replay(
     ]
     assert (
         run_parallel(
-            arguments, shard_count=3, course_root=tmp_path, junitxml="parallel.xml"
+            arguments,
+            shard_count=3,
+            course_root=tmp_path,
+            junitxml="parallel.xml",
+            context=CliContext(verbose=1),
         )
         == 0
     )

@@ -201,9 +201,7 @@ def test_instances_set_rejects_branches_without_changing_toml(
 def test_instances_set_requires_an_existing_config(
     inventory: io.StringIO, tmp_path: Path
 ) -> None:
-    assert (
-        cli.main(["version", "a" * 40, "--course-root", str(tmp_path)]) == 2
-    )
+    assert cli.main(["version", "a" * 40, "--course-root", str(tmp_path)]) == 2
     assert not (tmp_path / "pyproject.toml").exists()
 
 
