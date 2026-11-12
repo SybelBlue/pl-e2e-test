@@ -18,7 +18,12 @@ from .discovery import variant_seeds
 from .errors import HarnessError
 from .reporting import write_empty_shard_report
 from .runner import run_tests
-from .runtime import active_runtime, bootstrap_command, current_identity
+from .runtime import (
+    active_runtime,
+    bootstrap_command,
+    resolve_identity,
+    runtime_options,
+)
 from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
@@ -316,7 +321,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.shard_report is not None:
             assert shard is not None
             try:
-                identity = current_identity(repository_root)
+                runtime = active_runtime()
+                identity = (
+                    runtime.identity
+                    if runtime is not None
+                    else resolve_identity(
+                        runtime_options(raw_arguments, course_root=repository_root)
+                    )
+                )
                 write_empty_shard_report(
                     args.shard_report,
                     shard,

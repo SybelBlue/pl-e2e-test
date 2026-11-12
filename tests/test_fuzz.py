@@ -8,7 +8,7 @@ import pytest
 
 from prairielearn_e2e import fuzz
 from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.runtime import PrairieLearnIdentity
+from prairielearn_e2e.runtime import PrairieLearnIdentity, RuntimeOptions
 
 
 @pytest.fixture(autouse=True)
@@ -429,22 +429,27 @@ def test_empty_sharded_diff_writes_a_successful_report(
     monkeypatch.setattr(
         fuzz, "changed_files_between", lambda base, head, repository_root: []
     )
-    identity_calls: list[Path] = []
+    identity_calls: list[tuple[str, Path | None]] = []
 
-    def identity(course_root: Path) -> PrairieLearnIdentity:
-        identity_calls.append(course_root)
+    def identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        identity_calls.append((options.selector, options.prairielearn_path))
         return PrairieLearnIdentity(
-            "https://example.test/PrairieLearn.git", "exact", "a" * 40
+            "https://example.test/selected.git", options.selector, "a" * 40
         )
 
-    monkeypatch.setattr(fuzz, "current_identity", identity)
+    monkeypatch.setattr(fuzz, "resolve_identity", identity)
     report = tmp_path / "empty.pl-e2e-report.json"
+    local = tmp_path / "PrairieLearn"
 
     assert (
         fuzz.main(
             [
                 "--course-root",
                 str(tmp_path),
+                "--prairielearn-path",
+                str(local),
+                "--prairielearn-version",
+                "release",
                 "--fuzz-seed",
                 "12345",
                 "--shard",
@@ -460,7 +465,12 @@ def test_empty_sharded_diff_writes_a_successful_report(
     assert payload["exit_status"] == 0
     assert payload["shard"] == {"index": 2, "count": 3}
     assert payload["suite"]["full_nodeids"] == []
-    assert identity_calls == [tmp_path]
+    assert payload["prairielearn"] == {
+        "url": "https://example.test/selected.git",
+        "selector": "release",
+        "commit": "a" * 40,
+    }
+    assert identity_calls == [("release", local)]
 
 
 def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
@@ -472,10 +482,10 @@ def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
         fuzz, "changed_files_between", lambda base, head, repository_root: []
     )
 
-    def fail_identity(course_root: Path) -> PrairieLearnIdentity:
-        raise HarnessError(f"no Git source in {course_root}")
+    def fail_identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        raise HarnessError(f"no Git source for {options.course_root}")
 
-    monkeypatch.setattr(fuzz, "current_identity", fail_identity)
+    monkeypatch.setattr(fuzz, "resolve_identity", fail_identity)
 
     with pytest.raises(SystemExit) as error:
         fuzz.main(
