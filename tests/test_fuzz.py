@@ -251,6 +251,28 @@ def test_main_forwards_selected_questions_and_seed(
     assert "--config 'custom settings.toml'" in output
 
 
+def test_full_run_reason_is_logged_only_after_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("serverFilesCourse/shared.py")],
+    )
+    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: 7)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 7
+    assert "testing every question" not in capsys.readouterr().out
+
+    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(fuzz, "run_tests", lambda *args, **kwargs: 0)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.count("testing every question") == 1
+
+
 def test_main_reports_invalid_pyproject(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

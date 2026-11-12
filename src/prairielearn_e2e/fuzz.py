@@ -338,9 +338,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (HarnessError, PackageNotFoundError, OSError) as exc:
                 parser.error(f"unable to identify PrairieLearn for shard report: {exc}")
         return 0
-    if question_paths == [QUESTIONS_ROOT]:
-        log_full_question_run(changed_files, ignored_patterns)
-
     try:
         bootstrap_status = bootstrap_command(
             ["diff", *raw_arguments],
@@ -351,6 +348,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(str(exc))
     if bootstrap_status is not None:
         return bootstrap_status
+    if question_paths == [QUESTIONS_ROOT]:
+        log_full_question_run(changed_files, ignored_patterns)
 
     fuzz_seed = args.fuzz_seed
     if fuzz_seed is None:
