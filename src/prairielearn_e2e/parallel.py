@@ -358,4 +358,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .cli import main as cli_main
 
-    return cli_main(["parallel", *(argv or ())])
+    return cli_main(["parallel", *(sys.argv[1:] if argv is None else argv)])

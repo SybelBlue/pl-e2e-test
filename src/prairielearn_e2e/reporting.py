@@ -7,6 +7,7 @@ import io
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 import warnings as warnings_module
@@ -1115,7 +1116,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .cli import main as cli_main
 
-    return cli_main(["reports", *(argv or ())])
+    return cli_main(["reports", *(sys.argv[1:] if argv is None else argv)])
 
 
 if __name__ == "__main__":

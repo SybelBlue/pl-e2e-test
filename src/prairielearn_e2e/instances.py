@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -191,7 +192,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .cli import main as cli_main
 
-    return cli_main(["instances", *(argv or ())])
+    return cli_main(["instances", *(sys.argv[1:] if argv is None else argv)])
 
 
 if __name__ == "__main__":

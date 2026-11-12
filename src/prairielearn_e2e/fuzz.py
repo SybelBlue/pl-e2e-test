@@ -7,6 +7,7 @@ import os
 import secrets
 import shlex
 import subprocess
+import sys
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -481,4 +482,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .cli import main as cli_main
 
-    return cli_main(["diff", *(argv or ())])
+    return cli_main(["diff", *(sys.argv[1:] if argv is None else argv)])

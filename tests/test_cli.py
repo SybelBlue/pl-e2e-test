@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import sys
+from collections.abc import Callable
 from importlib.metadata import version
 from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import cli, runner
+from prairielearn_e2e import (
+    cli,
+    fuzz,
+    instances,
+    parallel,
+    regression,
+    reporting,
+    runner,
+)
 
 
 def test_bare_invocation_prints_help(
@@ -121,6 +131,30 @@ def test_native_and_pytest_arguments_are_separated_exactly(
             tmp_path,
         )
     ]
+
+
+@pytest.mark.parametrize(
+    ("entrypoint", "command"),
+    [
+        (fuzz.main, "diff"),
+        (parallel.main, "parallel"),
+        (regression.main, "add-seed"),
+        (instances.main, "instances"),
+        (reporting.main, "reports"),
+    ],
+)
+def test_compatibility_mains_use_process_arguments_only_for_none(
+    monkeypatch: pytest.MonkeyPatch,
+    entrypoint: Callable[[list[str] | None], int],
+    command: str,
+) -> None:
+    calls: list[list[str]] = []
+    monkeypatch.setattr(sys, "argv", ["legacy-entrypoint", "--example"])
+    monkeypatch.setattr(cli, "main", lambda arguments: calls.append(arguments) or 7)
+
+    assert entrypoint(None) == 7
+    assert entrypoint([]) == 7
+    assert calls == [[command, "--example"], [command]]
 
 
 def test_pytest_argument_without_boundary_is_a_cli_error(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
@@ -115,4 +116,4 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     from .cli import main as cli_main
 
-    return cli_main(["add-seed", *(argv or ())])
+    return cli_main(["add-seed", *(sys.argv[1:] if argv is None else argv)])
