@@ -158,6 +158,39 @@ def _runtime_ready_commits(path: Path) -> frozenset[str]:
     )
 
 
+def _managed_cache_url(
+    repository: Path,
+    git: _GitBackend,
+    *,
+    expected_url: str | None = None,
+) -> str:
+    try:
+        is_repository = git.is_repository(repository)
+        is_bare = is_repository and git.is_bare_repository(repository)
+        remote = git.origin_url(repository) if is_bare else None
+    except _GitError as exc:
+        raise HarnessError(
+            f"Unable to inspect managed PrairieLearn cache {repository}: {exc}"
+        ) from exc
+    if not is_repository:
+        raise HarnessError(
+            f"Managed PrairieLearn cache {repository} is not a Git repository; "
+            "remove it and retry"
+        )
+    if not is_bare:
+        raise HarnessError(
+            f"Managed PrairieLearn cache {repository} is not a bare Git repository; "
+            "remove it and retry"
+        )
+    assert remote is not None
+    if expected_url is not None and remote != expected_url:
+        raise HarnessError(
+            f"Managed PrairieLearn cache {repository} has unexpected origin "
+            f"{remote!r}; remove it and retry"
+        )
+    return remote
+
+
 @dataclass(slots=True)
 class PrairieLearnRepository:
     """Materialize one installed PrairieLearn source from a cache or override."""
@@ -340,30 +373,7 @@ class PrairieLearnRepository:
             )
 
     def _validate_managed_cache(self, repository: Path) -> None:
-        try:
-            is_repository = self._git.is_repository(repository)
-            is_bare = is_repository and self._git.is_bare_repository(repository)
-            remote = self._git.origin_url(repository) if is_bare else None
-        except _GitError as exc:
-            raise HarnessError(
-                f"Unable to inspect managed PrairieLearn cache {repository}: {exc}"
-            ) from exc
-        if not is_repository:
-            raise HarnessError(
-                f"Managed PrairieLearn cache {repository} is not a Git repository; "
-                "remove it and retry"
-            )
-        if not is_bare:
-            raise HarnessError(
-                f"Managed PrairieLearn cache {repository} is not a bare Git "
-                "repository; remove it and retry"
-            )
-        assert remote is not None
-        if remote != self.source.url:
-            raise HarnessError(
-                f"Managed PrairieLearn cache {repository} has unexpected origin "
-                f"{remote!r}; remove it and retry"
-            )
+        _managed_cache_url(repository, self._git, expected_url=self.source.url)
 
     def _fetch_commit(
         self, repository: Path, *, cache_path: Path | None = None
@@ -437,14 +447,13 @@ class PrairieLearnRepository:
             repository, include_python=True, managed_cache=managed_cache
         )
         self._extract_archive(archive, destination)
-        elements = destination / "elements"
-        python_path = destination / "python"
-        if not elements.is_dir() or not (python_path / "pyproject.toml").is_file():
+        runtime = self._runtime_at(destination)
+        if runtime is None:
             raise HarnessError(
                 f"PrairieLearn revision {self.source.commit} does not contain the "
                 "required apps/prairielearn/python and elements directories"
             )
-        return MaterializedRuntime(python_path=python_path, elements_path=elements)
+        return runtime
 
     def _runtime_archive(
         self,
@@ -484,19 +493,6 @@ class PrairieLearnRepository:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
             tar.extractall(destination, filter="data")
 
-    def cached_commits(self) -> tuple[str, ...]:
-        """Return exact revisions retained by this source cache."""
-
-        if not self.cache_path.exists():
-            return ()
-        try:
-            self._validate_managed_cache(self.cache_path)
-            return self._git.cached_commits(self.cache_path)
-        except _GitError as exc:
-            raise HarnessError(
-                f"Unable to inspect managed PrairieLearn cache {self.cache_path}: {exc}"
-            ) from exc
-
     def runtime_ready_commits(self) -> frozenset[str]:
         """Return cached revisions whose two runtime subtrees were hydrated."""
 
@@ -514,15 +510,8 @@ def discover_managed_caches(
     git = _SubprocessGitBackend()
     caches: list[CachedPrairieLearnRepository] = []
     for repository_path in sorted(root.glob("*.git")):
+        url = _managed_cache_url(repository_path, git)
         try:
-            if not git.is_repository(repository_path) or not git.is_bare_repository(
-                repository_path
-            ):
-                raise HarnessError(
-                    f"Managed PrairieLearn cache {repository_path} is not a bare "
-                    "Git repository"
-                )
-            url = git.origin_url(repository_path)
             commits = git.cached_commits(repository_path)
         except _GitError as exc:
             raise HarnessError(
