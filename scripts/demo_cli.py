@@ -14,6 +14,7 @@ from typing import cast
 import pytest
 
 from prairielearn_e2e import cli
+from prairielearn_e2e.parallel import _shard_progress
 from prairielearn_e2e.reporting import NativeReporter
 from prairielearn_e2e.ui import CliContext, ColorChoice, make_console
 
@@ -141,6 +142,15 @@ def _verbose(color: ColorChoice) -> int:
     )
 
 
+def _shards(color: ColorChoice) -> int:
+    console = make_console(color=color)
+    outcomes = ("passed", "passed", "failed (1)", "passed")
+    with _shard_progress(console, len(outcomes), disable=False) as complete:
+        for index, outcome in enumerate(outcomes, start=1):
+            complete(index, outcome)
+    return 1
+
+
 DEMOS: dict[str, Demo] = {
     "help": _help,
     "cli-error": _cli_error,
@@ -150,6 +160,7 @@ DEMOS: dict[str, Demo] = {
     "empty": _empty,
     "quiet": _quiet,
     "verbose": _verbose,
+    "shards": _shards,
 }
 
 

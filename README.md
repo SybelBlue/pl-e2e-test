@@ -89,7 +89,8 @@ uv run python scripts/demo_cli.py --list
 ```
 
 The demo covers help and CLI errors plus passing, failing, skipped, xfailed/xpassed,
-warning, collection-error, empty-selection, quiet, and verbose test output.
+warning, collection-error, empty-selection, quiet, verbose, and per-shard progress
+output.
 
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at

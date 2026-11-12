@@ -8,14 +8,15 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
-from contextlib import ExitStack
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import IO
 
-from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+from rich.console import Console
+from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 from rich.text import Text
 
 from .fuzz import (
@@ -48,6 +49,33 @@ class _Child:
     process: subprocess.Popen[str] | None = None
     returncode: int | None = None
     error: str = ""
+
+
+@contextmanager
+def _shard_progress(
+    console: Console, shard_count: int, *, disable: bool
+) -> Iterator[Callable[[int, str], None]]:
+    """Render one parent-owned completion bar for every child shard."""
+
+    progress = Progress(
+        TextColumn("Shard {task.fields[index]}/{task.fields[count]}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        TextColumn("{task.description}"),
+        console=console,
+        disable=disable,
+    )
+    tasks: dict[int, TaskID] = {}
+    with progress:
+        for index in range(1, shard_count + 1):
+            tasks[index] = progress.add_task(
+                "running", total=1, index=index, count=shard_count
+            )
+
+        def complete(index: int, status: str) -> None:
+            progress.update(tasks[index], description=status, completed=1)
+
+        yield complete
 
 
 def _arguments(arguments: Sequence[str], command: str) -> tuple[list[str], int | None]:
@@ -219,16 +247,12 @@ def run_parallel(
     with TemporaryDirectory(prefix="pl-e2e-shards-") as temporary, ExitStack() as stack:
         directory = Path(temporary)
         children: list[_Child] = []
-        progress = Progress(
-            TextColumn("{task.description}"),
-            BarColumn(),
-            TaskProgressColumn(),
-            console=console,
+        with _shard_progress(
+            console,
+            shard_count,
             disable=not console.is_terminal or bool(ui.quiet),
-        )
-        with progress:
+        ) as complete_shard:
             try:
-                task = progress.add_task(f"Shards 0/{shard_count}", total=shard_count)
                 for index in range(1, shard_count + 1):
                     child = _Child(
                         index,
@@ -283,14 +307,7 @@ def run_parallel(
                             if child.returncode == 0
                             else f"failed ({child.returncode})"
                         )
-                        completed = shard_count - len(pending) + 1
-                        progress.update(
-                            task,
-                            description=(
-                                f"Shards {completed}/{shard_count} — last {status}"
-                            ),
-                            completed=completed,
-                        )
+                        complete_shard(child.index, status)
                         pending.remove(child)
                     if pending:
                         time.sleep(0.05)

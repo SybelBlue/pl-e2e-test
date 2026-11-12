@@ -168,6 +168,8 @@ def test_orchestration_and_diagnostics(
     assert ("a warning" in output.getvalue()) is (failure in {"missing", "launch"})
     assert "hidden success output" not in output.getvalue()
     assert "Running 3 shards in parallel" in output.getvalue()
+    for index in range(1, 4):
+        assert (f"Shard {index}/3" in output.getvalue()) is terminal
     if failure in {"none", "exit"}:
         assert (tmp_path / "combined.xml").is_file()
     if failure == "launch":

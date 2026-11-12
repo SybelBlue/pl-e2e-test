@@ -17,6 +17,7 @@ def test_demo_lists_cases() -> None:
 
     assert "mixed" in result.stdout.splitlines()
     assert "collection-error" in result.stdout.splitlines()
+    assert "shards" in result.stdout.splitlines()
 
 
 def test_mixed_demo_uses_native_reporter() -> None:
@@ -34,3 +35,17 @@ def test_mixed_demo_uses_native_reporter() -> None:
     assert "1 failed, 2 passed, 1 skipped, 1 xfailed, 1 xpassed" in result.stdout
     assert "test session starts" not in result.stdout
     assert result.stderr == ""
+
+
+def test_shard_demo_has_one_progress_bar_per_shard() -> None:
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "--color", "never", "shards"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    for index in range(1, 5):
+        assert f"Shard {index}/4" in result.stdout
+    assert "failed (1)" in result.stdout
+    assert "exit status: 1" in result.stdout
