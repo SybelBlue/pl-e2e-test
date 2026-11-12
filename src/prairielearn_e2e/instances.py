@@ -32,7 +32,9 @@ def _display_commit(commit: str | None) -> str:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pl-e2e-test instances", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="pl-e2e-test instances", description=__doc__, allow_abbrev=False
+    )
     parser.add_argument("--course-root", type=Path, default=Path.cwd())
     parser.add_argument(
         "--config", type=Path, help="TOML config (default: COURSE_ROOT/pyproject.toml)"

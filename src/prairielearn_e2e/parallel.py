@@ -21,7 +21,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
 from .errors import HarnessError
-from .fuzz import changed_question_paths
+from .fuzz import changed_question_paths, git_repository_root, parse_diff_references
 from .reporting import ReportError, merge_reports
 from .runtime import active_runtime, bootstrap_command
 
@@ -79,16 +79,9 @@ def _stop(children: Sequence[_Child]) -> None:
 
 
 def _diff_requires_runtime(arguments: Sequence[str], course_root: Path) -> bool:
-    parser = argparse.ArgumentParser(
-        add_help=False, allow_abbrev=False, exit_on_error=False
-    )
-    parser.add_argument("--base", default="main")
-    parser.add_argument("--head", default="HEAD")
-    try:
-        options, _ = parser.parse_known_args(arguments)
-    except argparse.ArgumentError as exc:
-        raise ValueError(str(exc)) from exc
-    return bool(changed_question_paths(options.base, options.head, course_root))
+    base, head = parse_diff_references(arguments)
+    repository_root = git_repository_root(course_root)
+    return bool(changed_question_paths(base, head, repository_root))
 
 
 def _replay_arguments(arguments: Sequence[str]) -> list[str]:

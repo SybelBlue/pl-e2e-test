@@ -405,6 +405,48 @@ def test_real_no_change_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert list(ET.parse(tmp_path / "diff.xml").iter("testcase")) == []
 
 
+def test_diff_preflight_uses_git_toplevel_and_shared_references(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    repository = tmp_path / "course"
+    subdirectory = repository / "nested"
+    subdirectory.mkdir(parents=True)
+    calls: list[tuple[str, str, Path]] = []
+    monkeypatch.setattr(parallel, "git_repository_root", lambda start: repository)
+
+    def changed(base: str, head: str, root: Path) -> list[Path]:
+        calls.append((base, head, root))
+        return [Path("questions/example/server.py")]
+
+    monkeypatch.setattr(parallel, "changed_question_paths", changed)
+
+    assert parallel._diff_requires_runtime(
+        ["--base=origin/main", "--head", "feature"], subdirectory
+    )
+    assert calls == [("origin/main", "feature", repository)]
+
+
+def test_bad_diff_reference_is_a_cli_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
+    with pytest.raises(SystemExit) as error:
+        parallel.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "diff",
+                "--",
+                "--base",
+                "missing-ref",
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "unable to compare Git revisions" in capsys.readouterr().err
+
+
 def test_default_six_shards_and_merge_failure_precedence(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

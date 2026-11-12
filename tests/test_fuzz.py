@@ -24,6 +24,39 @@ def test_seed_count_validation() -> None:
         fuzz.positive_integer(str(2**32 + 1))
 
 
+def test_runtime_option_abbreviations_are_not_consumed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("questions/example/server.py")],
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        fuzz,
+        "run_tests",
+        lambda arguments, **kwargs: calls.append(arguments) or 0,
+    )
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--prairielearn-v",
+                "release",
+            ]
+        )
+        == 0
+    )
+    assert "--prairielearn-v" in calls[0]
+    assert "--prairielearn-version" not in calls[0]
+
+
 def test_finds_changed_question_directories(tmp_path: Path) -> None:
     first = tmp_path / "questions" / "chapter" / "first"
     first.mkdir(parents=True)

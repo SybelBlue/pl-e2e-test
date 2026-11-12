@@ -170,22 +170,28 @@ def question_paths_from_changed_files(
 def changed_files_between(base: str, head: str, repository_root: Path) -> list[Path]:
     """Return repository-relative files changed between two Git refs."""
 
-    result = subprocess.run(
-        [
-            "git",
-            "diff",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--diff-filter=ACDMRT",
-            base,
-            head,
-            "--",
-        ],
-        cwd=repository_root,
-        check=True,
-        stdout=subprocess.PIPE,
-    )
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--diff-filter=ACDMRT",
+                base,
+                head,
+                "--",
+            ],
+            cwd=repository_root,
+            check=True,
+            capture_output=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = os.fsdecode(exc.stderr).strip() if exc.stderr else str(exc)
+        raise HarnessError(
+            f"unable to compare Git revisions {base!r} and {head!r}: {detail}"
+        ) from exc
     return [Path(os.fsdecode(path)) for path in result.stdout.split(b"\0") if path]
 
 
@@ -208,15 +214,37 @@ def positive_integer(value: str) -> int:
     return parsed
 
 
+def add_diff_reference_arguments(parser: argparse.ArgumentParser) -> None:
+    """Add the Git-reference options shared by diff entry points."""
+
+    parser.add_argument("--base", default="main", help="base Git ref (default: main)")
+    parser.add_argument("--head", default="HEAD", help="head Git ref (default: HEAD)")
+
+
+def parse_diff_references(arguments: Sequence[str]) -> tuple[str, str]:
+    """Parse diff Git references with the same rules as :func:`main`."""
+
+    parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False, exit_on_error=False
+    )
+    add_diff_reference_arguments(parser)
+    try:
+        args, _ = parser.parse_known_args(arguments)
+    except argparse.ArgumentError as exc:
+        raise ValueError(str(exc)) from exc
+    return args.base, args.head
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     raw_arguments = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(prog="pl-e2e-test diff", description=__doc__)
+    parser = argparse.ArgumentParser(
+        prog="pl-e2e-test diff", description=__doc__, allow_abbrev=False
+    )
     parser.add_argument("--course-root", type=Path)
     parser.add_argument(
         "--config", type=Path, help="TOML config (default: COURSE_ROOT/pyproject.toml)"
     )
-    parser.add_argument("--base", default="main", help="base Git ref (default: main)")
-    parser.add_argument("--head", default="HEAD", help="head Git ref (default: HEAD)")
+    add_diff_reference_arguments(parser)
     parser.add_argument("--seed-count", type=positive_integer, default=10)
     parser.add_argument(
         "--fuzz-seed",
@@ -281,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         question_paths = question_paths_from_changed_files(
             changed_files, repository_root, ignored_patterns
         )
-    except (TypeError, ValueError) as exc:
+    except (HarnessError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     if not question_paths:
         print("No non-ignored changed questions; skipping end-to-end fuzz tests.")

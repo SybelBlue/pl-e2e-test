@@ -127,3 +127,12 @@ def test_instances_local_override_never_refreshes_remote(
     )
 
     assert "local runtime source" in inventory.getvalue()
+
+
+def test_instances_rejects_abbreviated_runtime_options(
+    inventory: io.StringIO,
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        instances.main(["--prairielearn-v", "release"])
+
+    assert error.value.code == 2
