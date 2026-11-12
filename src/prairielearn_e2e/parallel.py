@@ -13,7 +13,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import IO
+from typing import IO, Generator
 
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
@@ -54,7 +54,7 @@ class _Child:
 @contextmanager
 def _shard_progress(
     console: Console, shard_count: int, *, disable: bool
-) -> Iterator[Callable[[int, str], None]]:
+) -> Generator[Callable[[int, str], None]]:
     """Render one parent-owned completion bar for every child shard."""
 
     progress = Progress(
