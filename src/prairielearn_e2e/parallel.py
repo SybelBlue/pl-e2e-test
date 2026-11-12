@@ -318,14 +318,16 @@ def run_parallel(
                 _stop(children)
 
         for child in children:
+            failed = child.returncode != 0 or not child.report.is_file()
             child.stdout.seek(0)
             child.stderr.seek(0)
             stderr = child.stderr.read()
-            if not child.report.is_file():
-                console.rule(f"Shard {child.index}: launch/internal failure")
+            if failed or stderr:
+                console.rule(f"Shard {child.index}: {'failed' if failed else 'notes'}")
                 if child.error:
                     console.print(child.error, markup=False)
-                console.print(Text.from_ansi(child.stdout.read().rstrip()))
+                if failed:
+                    console.print(Text.from_ansi(child.stdout.read().rstrip()))
                 if stderr:
                     console.print(Text.from_ansi(stderr.rstrip()))
         output = directory / "results.xml" if output_path is None else output_path

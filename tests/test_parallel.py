@@ -165,7 +165,7 @@ def test_orchestration_and_diagnostics(
     )
     assert len(commands) == 3
     assert all(not path.exists() for path in reports)
-    assert ("a warning" in output.getvalue()) is (failure in {"missing", "launch"})
+    assert "a warning" in output.getvalue()
     assert "hidden success output" not in output.getvalue()
     assert "Running 3 shards in parallel" in output.getvalue()
     for index in range(1, 4):
@@ -175,7 +175,7 @@ def test_orchestration_and_diagnostics(
     if failure == "launch":
         assert "cannot start child" in output.getvalue()
     if failure == "exit":
-        assert "failure details" not in output.getvalue()
+        assert "failure details" in output.getvalue()
 
 
 def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
