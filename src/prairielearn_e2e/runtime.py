@@ -25,6 +25,16 @@ _RUNTIME_URL_ENV = "PL_E2E_RUNTIME_URL"
 _RUNTIME_SELECTOR_ENV = "PL_E2E_RUNTIME_SELECTOR"
 _RUNTIME_COMMIT_ENV = "PL_E2E_RUNTIME_COMMIT"
 _FULL_COMMIT = re.compile(r"[0-9a-fA-F]{40}")
+_FORWARDED_PATH_OPTIONS = frozenset(
+    {
+        "--config",
+        "--course-root",
+        "--junit-xml",
+        "--junitxml",
+        "--prairielearn-path",
+        "--shard-report",
+    }
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,6 +267,34 @@ def _uv_project_root(course_root: Path) -> Path:
     )
 
 
+def _absolute_forwarded_paths(
+    arguments: Sequence[str], *, base: Path | None = None
+) -> list[str]:
+    """Make path options independent of the bootstrap child's working directory."""
+
+    root = (base or Path.cwd()).resolve()
+    absolute: list[str] = []
+    path_value = False
+    for argument in arguments:
+        if path_value:
+            path = Path(argument)
+            absolute.append(os.fspath(path if path.is_absolute() else root / path))
+            path_value = False
+            continue
+        option, separator, value = argument.partition("=")
+        if option not in _FORWARDED_PATH_OPTIONS:
+            absolute.append(argument)
+            continue
+        if not separator:
+            absolute.append(argument)
+            path_value = True
+            continue
+        path = Path(value)
+        resolved = path if path.is_absolute() else root / path
+        absolute.append(f"{option}={resolved}")
+    return absolute
+
+
 def bootstrap_command(
     command: Sequence[str],
     *,
@@ -267,6 +305,7 @@ def bootstrap_command(
 
     if active_runtime() is not None:
         return None
+    caller_cwd = Path.cwd().resolve()
     options = runtime_options(arguments, course_root=course_root)
     identity = resolve_identity(options)
     source = PrairieLearnSource(identity.url, identity.commit)
@@ -299,7 +338,7 @@ def bootstrap_command(
                     "python",
                     "-m",
                     "prairielearn_e2e",
-                    *command,
+                    *_absolute_forwarded_paths(command, base=caller_cwd),
                 ],
                 cwd=options.course_root,
                 env=environment,

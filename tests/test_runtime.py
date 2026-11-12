@@ -192,6 +192,73 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     assert kwargs["cwd"] == tmp_path
 
 
+def test_bootstrap_absolutizes_paths_before_changing_working_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    caller = tmp_path / "caller"
+    course = caller / "courses" / "cs101"
+    course.mkdir(parents=True)
+    monkeypatch.chdir(caller)
+    options = runtime.RuntimeOptions(course, caller / "ci/e2e.toml", "latest", None)
+    identity = runtime.PrairieLearnIdentity(
+        "https://example.test/PrairieLearn.git", "latest", "a" * 40
+    )
+    calls: list[list[str]] = []
+
+    class FakeRepository:
+        def __init__(self, source: object) -> None:
+            self.source = source
+
+        def materialize_runtime(
+            self, destination: Path, clone_path: Path | None = None
+        ) -> MaterializedRuntime:
+            python_path = destination / "python"
+            elements_path = destination / "elements"
+            python_path.mkdir()
+            elements_path.mkdir()
+            (python_path / "pyproject.toml").write_text("[project]\n")
+            return MaterializedRuntime(python_path, elements_path)
+
+    def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(runtime, "runtime_options", lambda *a, **k: options)
+    monkeypatch.setattr(runtime, "resolve_identity", lambda selected: identity)
+    monkeypatch.setattr(runtime, "PrairieLearnRepository", FakeRepository)
+    monkeypatch.setattr(runtime.shutil, "which", lambda command: "/usr/bin/uv")
+    monkeypatch.setattr(runtime, "_uv_project_root", lambda root: caller)
+    monkeypatch.setattr(runtime.subprocess, "run", fake_run)
+
+    command = [
+        "diff",
+        "--course-root",
+        "courses/cs101",
+        "--config=ci/e2e.toml",
+        "--prairielearn-path",
+        "PrairieLearn",
+        "--shard-report",
+        "reports/shard.json",
+        "--junitxml=reports/results.xml",
+    ]
+    assert (
+        runtime.bootstrap_command(command, arguments=command, course_root=course) == 0
+    )
+
+    forwarded = calls[0][calls[0].index("prairielearn_e2e") + 1 :]
+    assert forwarded == [
+        "diff",
+        "--course-root",
+        str(course),
+        f"--config={caller / 'ci/e2e.toml'}",
+        "--prairielearn-path",
+        str(caller / "PrairieLearn"),
+        "--shard-report",
+        str(caller / "reports/shard.json"),
+        f"--junitxml={caller / 'reports/results.xml'}",
+    ]
+
+
 def test_active_runtime_prevents_recursive_bootstrap(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
