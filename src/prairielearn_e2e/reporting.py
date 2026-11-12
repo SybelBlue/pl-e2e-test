@@ -160,11 +160,17 @@ def write_empty_shard_report(
     path: Path,
     shard: Shard,
     *,
+    prairielearn: PrairieLearnIdentity,
     fuzz_seed: int | None = None,
 ) -> None:
     """Write a successful report for a diff run that selected no questions."""
 
-    recorder = ShardReportRecorder(path=path, shard=shard, fuzz_seed=fuzz_seed)
+    recorder = ShardReportRecorder(
+        path=path,
+        shard=shard,
+        fuzz_seed=fuzz_seed,
+        prairielearn=prairielearn,
+    )
     recorder.set_collection((), ())
     recorder.write(0)
 

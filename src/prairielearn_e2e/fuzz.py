@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,7 +18,7 @@ from .discovery import variant_seeds
 from .errors import HarnessError
 from .reporting import write_empty_shard_report
 from .runner import run_tests
-from .runtime import active_runtime, bootstrap_command
+from .runtime import active_runtime, bootstrap_command, current_identity
 from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
@@ -286,7 +287,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("No non-ignored changed questions; skipping end-to-end fuzz tests.")
         if args.shard_report is not None:
             assert shard is not None
-            write_empty_shard_report(args.shard_report, shard, fuzz_seed=args.fuzz_seed)
+            try:
+                identity = current_identity(repository_root)
+                write_empty_shard_report(
+                    args.shard_report,
+                    shard,
+                    fuzz_seed=args.fuzz_seed,
+                    prairielearn=identity,
+                )
+            except (HarnessError, PackageNotFoundError, OSError) as exc:
+                parser.error(f"unable to identify PrairieLearn for shard report: {exc}")
         return 0
     if question_paths == [QUESTIONS_ROOT]:
         log_full_question_run(changed_files, ignored_patterns)

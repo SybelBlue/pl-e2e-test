@@ -16,7 +16,12 @@ from rich.console import Console
 
 from prairielearn_e2e import parallel, run_parallel
 from prairielearn_e2e.reporting import write_empty_shard_report
+from prairielearn_e2e.runtime import PrairieLearnIdentity
 from prairielearn_e2e.sharding import parse_shard
+
+TEST_IDENTITY = PrairieLearnIdentity(
+    "https://example.test/PrairieLearn.git", "exact", "a" * 40
+)
 
 
 @pytest.fixture(autouse=True)
@@ -129,7 +134,9 @@ def test_orchestration_and_diagnostics(
         if shard.index == 1 and failure == "launch":
             raise OSError("cannot start child")
         if shard.index != 1 or failure not in {"missing", "corrupt"}:
-            write_empty_shard_report(report, shard, fuzz_seed=42)
+            write_empty_shard_report(
+                report, shard, fuzz_seed=42, prairielearn=TEST_IDENTITY
+            )
         elif failure == "corrupt":
             report.write_text("invalid json")
         return FinishedProcess(7 if failure == "exit" and shard.index == 1 else 0)
@@ -401,7 +408,9 @@ def test_default_six_shards_and_merge_failure_precedence(
         commands.append(command)
         report = Path(command[command.index("--shard-report") + 1])
         write_empty_shard_report(
-            report, parse_shard(command[command.index("--shard") + 1])
+            report,
+            parse_shard(command[command.index("--shard") + 1]),
+            prairielearn=TEST_IDENTITY,
         )
         return FinishedProcess(7)
 

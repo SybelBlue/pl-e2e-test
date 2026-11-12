@@ -17,6 +17,10 @@ from prairielearn_e2e.reporting import (
 from prairielearn_e2e.runtime import PrairieLearnIdentity
 from prairielearn_e2e.sharding import Shard
 
+TEST_IDENTITY = PrairieLearnIdentity(
+    "https://example.test/PrairieLearn.git", "exact", "a" * 40
+)
+
 
 def _phase(
     nodeid: str,
@@ -135,6 +139,7 @@ def test_merge_accepts_all_empty_diff_shards(
             reports / f"{index}.pl-e2e-report.json",
             Shard(index, 3),
             fuzz_seed=12345,
+            prairielearn=TEST_IDENTITY,
         )
     junit = tmp_path / "combined.xml"
 

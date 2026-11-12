@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from prairielearn_e2e import fuzz
+from prairielearn_e2e.errors import HarnessError
+from prairielearn_e2e.runtime import PrairieLearnIdentity
 
 
 @pytest.fixture(autouse=True)
@@ -394,6 +396,15 @@ def test_empty_sharded_diff_writes_a_successful_report(
     monkeypatch.setattr(
         fuzz, "changed_files_between", lambda base, head, repository_root: []
     )
+    identity_calls: list[Path] = []
+
+    def identity(course_root: Path) -> PrairieLearnIdentity:
+        identity_calls.append(course_root)
+        return PrairieLearnIdentity(
+            "https://example.test/PrairieLearn.git", "exact", "a" * 40
+        )
+
+    monkeypatch.setattr(fuzz, "current_identity", identity)
     report = tmp_path / "empty.pl-e2e-report.json"
 
     assert (
@@ -416,3 +427,36 @@ def test_empty_sharded_diff_writes_a_successful_report(
     assert payload["exit_status"] == 0
     assert payload["shard"] == {"index": 2, "count": 3}
     assert payload["suite"]["full_nodeids"] == []
+    assert identity_calls == [tmp_path]
+
+
+def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    def fail_identity(course_root: Path) -> PrairieLearnIdentity:
+        raise HarnessError(f"no Git source in {course_root}")
+
+    monkeypatch.setattr(fuzz, "current_identity", fail_identity)
+
+    with pytest.raises(SystemExit) as error:
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "unable to identify PrairieLearn" in capsys.readouterr().err
