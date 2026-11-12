@@ -301,12 +301,13 @@ def bootstrap_command(
         validate_active_runtime(inherited, options)
         return None
     caller_cwd = Path.cwd().resolve()
-    identity = resolve_identity(options)
-    source = PrairieLearnSource(identity.url, identity.commit)
     uv = shutil.which("uv")
     if uv is None:
         raise HarnessError("Required command not found: uv")
+    project_root = _uv_project_root(options.course_root)
 
+    identity = resolve_identity(options)
+    source = PrairieLearnSource(identity.url, identity.commit)
     runtime = PrairieLearnRepository(source).materialize_runtime(
         clone_path=options.prairielearn_path
     )
@@ -317,7 +318,6 @@ def bootstrap_command(
         _RUNTIME_SELECTOR_ENV: identity.selector,
         _RUNTIME_COMMIT_ENV: identity.commit,
     }
-    project_root = _uv_project_root(options.course_root)
     try:
         result = subprocess.run(
             [

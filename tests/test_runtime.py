@@ -266,6 +266,27 @@ def test_bootstrap_preserves_relative_paths_and_callers_working_directory(
     assert kwargs["cwd"] == caller
 
 
+def test_bootstrap_checks_the_uv_project_before_resolving_the_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    options = runtime.RuntimeOptions(tmp_path, None, "latest", None)
+    monkeypatch.setattr(runtime, "runtime_options", lambda *args, **kwargs: options)
+    monkeypatch.setattr(runtime.shutil, "which", lambda command: "/usr/bin/uv")
+
+    def missing_project(root: Path) -> Path:
+        raise HarnessError("Could not find the uv project needed to launch the runtime")
+
+    monkeypatch.setattr(runtime, "_uv_project_root", missing_project)
+    monkeypatch.setattr(
+        runtime,
+        "resolve_identity",
+        lambda options: pytest.fail("runtime resolution must follow local checks"),
+    )
+
+    with pytest.raises(HarnessError, match="Could not find the uv project"):
+        runtime.bootstrap_command([], arguments=[], course_root=tmp_path)
+
+
 @pytest.mark.parametrize(("returncode", "expected"), [(-2, 130), (-15, 143)])
 def test_bootstrap_translates_child_signals_to_shell_statuses(
     monkeypatch: pytest.MonkeyPatch,
