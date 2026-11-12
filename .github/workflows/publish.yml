@@ -1,9 +1,6 @@
 name: Publish to PyPI
 run-name: Publish ${{ inputs.release_tag || github.ref_name }} to PyPI (${{ inputs.runner || 'github-hosted' }})
 
-env:
-  PYTHON_VERSION: "3.13"
-
 on:
   push:
     tags:
@@ -70,16 +67,11 @@ jobs:
             exit 1
           fi
 
-      - name: Install Python and dependencies
-        run: |
-          uv python install "$PYTHON_VERSION"
-          uv sync --locked --python "$PYTHON_VERSION"
+      - name: Install locked development environment
+        run: uv sync --locked --dev
 
-      - name: Test
-        run: make test
-
-      - name: Build and smoke-test distributions
-        run: make smoke-dist
+      - name: Validate the tagged release
+        run: make release-check
 
       - name: Upload distributions
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
