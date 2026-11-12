@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
@@ -129,7 +130,7 @@ def test_managed_cache_fetches_and_reuses_exact_commit(
     assert len(git_backend.archives) == 2
 
 
-def test_managed_cache_materializes_selective_runtime_and_marks_it_ready(
+def test_managed_cache_materializes_selective_runtime(
     fs_root: Path, git_backend: _StubGitBackend
 ) -> None:
     source = PrairieLearnSource("https://example.test/upstream.git", "8" * 40)
@@ -142,7 +143,7 @@ def test_managed_cache_materializes_selective_runtime_and_marks_it_ready(
     assert (runtime.python_path / "pyproject.toml").is_file()
     assert (runtime.elements_path / "pl-example/info.json").is_file()
     assert second.elements_path.is_dir()
-    assert managed.runtime_ready_commits() == {source.commit}
+    assert managed.runtime_ready_commits() == frozenset()
     assert git_backend.runtime_archives == [
         (managed.cache_path, source.commit),
         (managed.cache_path, source.commit),
@@ -166,6 +167,9 @@ def test_persistent_runtime_is_materialized_once_at_a_stable_path(
     assert first.python_path == managed.runtime_path / "python"
     assert first.elements_path == managed.runtime_path / "elements"
     assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
+    assert managed.runtime_ready_commits() == {source.commit}
+    shutil.rmtree(managed.runtime_path)
+    assert managed.runtime_ready_commits() == frozenset()
 
 
 def test_persistent_runtime_reuses_an_explicit_local_source(
@@ -185,6 +189,7 @@ def test_persistent_runtime_reuses_an_explicit_local_source(
     assert git_backend.runtime_archives == [(selected, source.commit)]
     assert git_backend.archive_lazy_fetches == [(True, False)]
     assert git_backend.fetches == []
+    assert managed.runtime_ready_commits() == {source.commit}
 
 
 def test_persistent_runtime_prunes_stale_revisions(
@@ -208,29 +213,6 @@ def test_persistent_runtime_prunes_stale_revisions(
     assert recent.is_dir()
 
 
-@pytest.mark.parametrize(
-    "metadata",
-    [
-        '{"schema_version": 1, "commits": [',
-        '{"schema_version": 2, "commits": []}',
-        '{"schema_version": 1, "commits": ["not-a-commit"]}',
-    ],
-)
-def test_runtime_materialization_replaces_unusable_informational_metadata(
-    fs_root: Path, git_backend: _StubGitBackend, metadata: str
-) -> None:
-    source = PrairieLearnSource("https://example.test/upstream.git", "a" * 40)
-    git_backend.register_revision(source.url, source.commit, example_files())
-    managed = fake_repository(source, git_backend, fs_root / "cache")
-    managed.runtime_metadata_path.parent.mkdir(parents=True)
-    managed.runtime_metadata_path.write_text(metadata)
-
-    runtime = managed.materialize_runtime(fs_root / "runtime")
-
-    assert runtime.python_path.is_dir()
-    assert managed.runtime_ready_commits() == {source.commit}
-
-
 def test_local_runtime_override_never_fetches_or_marks_managed_cache(
     fs_root: Path, git_backend: _StubGitBackend
 ) -> None:
@@ -246,7 +228,6 @@ def test_local_runtime_override_never_fetches_or_marks_managed_cache(
     assert git_backend.fetches == []
     assert git_backend.archive_lazy_fetches == [(True, False)]
     assert managed.runtime_ready_commits() == frozenset()
-    assert not managed.runtime_metadata_path.exists()
 
 
 def test_discovers_every_managed_source_without_network(
@@ -265,9 +246,9 @@ def test_discovers_every_managed_source_without_network(
             managed.cache_path, source.url, (source.commit,), bare=True
         )
     first = fake_repository(sources[0], git_backend, cache_root)
-    first.runtime_metadata_path.write_text(
-        '{"schema_version": 1, "commits": ["' + sources[0].commit + '"]}'
-    )
+    (first.runtime_path / "python").mkdir(parents=True)
+    (first.runtime_path / "python/pyproject.toml").write_text("[project]\n")
+    (first.runtime_path / "elements").mkdir()
     monkeypatch.setattr(repository, "_SubprocessGitBackend", lambda: git_backend)
 
     discovered = repository.discover_managed_caches(cache_root)

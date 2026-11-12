@@ -147,21 +147,15 @@ def _cache_path(url: str, root: Path) -> Path:
 
 
 def _runtime_ready_commits(path: Path) -> frozenset[str]:
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    if not path.is_dir():
         return frozenset()
-    except (OSError, UnicodeError, json.JSONDecodeError):
-        return frozenset()
-    if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-        return frozenset()
-    commits = raw.get("commits")
-    if not isinstance(commits, list) or not all(
-        isinstance(commit, str) and _FULL_COMMIT.fullmatch(commit) is not None
-        for commit in commits
-    ):
-        return frozenset()
-    return frozenset(commit.lower() for commit in commits)
+    return frozenset(
+        candidate.name.lower()
+        for candidate in path.iterdir()
+        if _FULL_COMMIT.fullmatch(candidate.name) is not None
+        and (candidate / "python/pyproject.toml").is_file()
+        and (candidate / "elements").is_dir()
+    )
 
 
 @dataclass(slots=True)
@@ -197,10 +191,6 @@ class PrairieLearnRepository:
         root = self.cache_root or _default_cache_root()
         return root / "runtimes" / self.cache_path.stem / self.source.commit.lower()
 
-    @property
-    def runtime_metadata_path(self) -> Path:
-        return self.cache_path.with_suffix(".runtime.json")
-
     def materialize(
         self, destination: Path, clone_path: str | Path | None = None
     ) -> Path:
@@ -232,9 +222,7 @@ class PrairieLearnRepository:
             return self._archive_runtime(repository, destination)
 
         def archive(repository: Path) -> MaterializedRuntime:
-            runtime = self._archive_runtime(repository, destination, managed_cache=True)
-            self._mark_runtime_ready(self.source.commit)
-            return runtime
+            return self._archive_runtime(repository, destination, managed_cache=True)
 
         return self._use_managed_cache(archive)
 
@@ -512,31 +500,7 @@ class PrairieLearnRepository:
     def runtime_ready_commits(self) -> frozenset[str]:
         """Return cached revisions whose two runtime subtrees were hydrated."""
 
-        return _runtime_ready_commits(self.runtime_metadata_path)
-
-    def _mark_runtime_ready(self, commit: str) -> None:
-        commits = sorted({*self.runtime_ready_commits(), commit.lower()})
-        metadata = {"schema_version": 1, "commits": commits}
-        temporary_name: str | None = None
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="w",
-                encoding="utf-8",
-                dir=self.runtime_metadata_path.parent,
-                prefix=f".{self.runtime_metadata_path.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as temporary:
-                temporary_name = temporary.name
-                json.dump(metadata, temporary, indent=2, sort_keys=True)
-                temporary.write("\n")
-            os.replace(temporary_name, self.runtime_metadata_path)
-        finally:
-            if temporary_name is not None:
-                try:
-                    Path(temporary_name).unlink()
-                except FileNotFoundError:
-                    pass
+        return _runtime_ready_commits(self.runtime_path.parent)
 
 
 def discover_managed_caches(
@@ -576,7 +540,7 @@ def discover_managed_caches(
                 path=repository_path,
                 commits=commits,
                 runtime_ready=_runtime_ready_commits(
-                    repository_path.with_suffix(".runtime.json")
+                    root / "runtimes" / repository_path.stem
                 ),
             )
         )
