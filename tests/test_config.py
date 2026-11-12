@@ -26,10 +26,12 @@ def test_custom_selectors_replace_lists_without_changing_defaults(
     path = tmp_path / "pyproject.toml"
     path.write_text(
         "[tool.pl-e2e-test]\n"
+        'prairielearnVersion = "release"\n'
         'elementSolutionSelectors = ["custom-input"]\n'
         'nonGradableSelectors = ["custom-display"]\n'
     )
     config = load_config(course_root=tmp_path)
+    assert config.prairielearn_version == "release"
     html = '<custom-input answers-name="x"></custom-input><custom-display answers-name="y"></custom-display>'
     assert validate_declared_answers(html, {}, True, config) == ("x", "y")
     assert non_gradable_answer_names(html, config) == {"y"}
@@ -58,6 +60,8 @@ def test_omitted_settings_keep_defaults_and_empty_lists_disable(tmp_path: Path) 
         '[tool.pl-e2e-test]\nelementSolutionSelectors = "pl-sketch"',
         "[tool.pl-e2e-test]\nnonGradableSelectors = [1]",
         '[tool.pl-e2e-test]\nnonGradableSelectors = [" "]',
+        "[tool.pl-e2e-test]\nprairielearnVersion = 1",
+        '[tool.pl-e2e-test]\nprairielearnVersion = " "',
     ],
 )
 def test_invalid_config_is_a_usage_error(tmp_path: Path, contents: str) -> None:

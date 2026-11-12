@@ -6,7 +6,7 @@ from typing import Any, cast
 import pytest
 
 from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
-from prairielearn_e2e.contract import Phase
+from prairielearn_e2e.contract import Phase, validate_serializable
 from prairielearn_e2e.errors import HarnessError
 from prairielearn_e2e.harness import _associated_answer_name
 
@@ -23,6 +23,18 @@ class RecordingBackend:
 
     def unresolved_elements(self, html: str) -> set[str]:
         return set()
+
+
+class BoundaryBackend(RecordingBackend):
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase == "prepare":
+            assert data["params"]["from_server"] == [[1], [2]]
+            data["params"]["from_element"] = ([3], [4])
+        validate_serializable(data, phase)
+        return result
 
 
 class ElementOwnedAnswerBackend(RecordingBackend):
@@ -170,6 +182,27 @@ def test_phase_checks_stop_before_grading(
     getattr(harness, method_name)(0)
 
     assert backend.phases == expected_phases
+
+
+def test_json_boundaries_normalize_data_between_lifecycle_steps(
+    tmp_path: Path,
+) -> None:
+    backend = BoundaryBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html="<p>Example</p>",
+        selector="custom-answer",
+        server_source=(
+            "def generate(data):\n"
+            "    data['params']['from_server'] = ([1], [2])\n"
+            "def prepare(data):\n"
+            "    assert data['params']['from_server'] == [[1], [2]]\n"
+            "    assert data['params']['from_element'] == [[3], [4]]\n"
+        ),
+    )
+
+    harness.run_prepare(0)
 
 
 def test_grade_check_reaches_grading_hooks(tmp_path: Path) -> None:

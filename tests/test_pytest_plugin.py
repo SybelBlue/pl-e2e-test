@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -20,6 +21,7 @@ class FakeConfig:
             "fuzz_seed": 12345,
             "seed_replay_command": "pl-e2e-test",
             "prairielearn_path": prairielearn_path,
+            "prairielearn_version": None,
             "seed_count": 1,
             "shard": None,
             "shard_report": None,
@@ -68,6 +70,43 @@ def test_report_header_includes_shard_and_exact_replay() -> None:
     assert "Replay with: pl-e2e-test --fuzz-seed 12345 --shard 2/4" in header
 
 
+def test_report_header_identifies_runtime_and_replays_exact_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+
+    header = pytest_plugin.pytest_report_header(cast(pytest.Config, FakeConfig(None)))
+
+    assert header is not None
+    assert f"PrairieLearn: https://example.test/PrairieLearn.git@{'a' * 40}" in header
+    assert f"--prairielearn-version {'a' * 40}" in header
+
+
+def test_active_runtime_elements_are_isolated_per_test_session(tmp_path: Path) -> None:
+    runtime_root = tmp_path / "runtime"
+    source = runtime_root / "elements/pl-example"
+    source.mkdir(parents=True)
+    (source / "info.json").write_text("{}")
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    first_root.mkdir()
+    second_root.mkdir()
+
+    first = pytest_plugin._isolated_runtime_elements(runtime_root, first_root)
+    (first / "pl-example/scratch.txt").write_text("state")
+    second = pytest_plugin._isolated_runtime_elements(runtime_root, second_root)
+
+    assert not (runtime_root / "elements/pl-example/scratch.txt").exists()
+    assert not (second / "pl-example/scratch.txt").exists()
+
+
 def test_shard_report_requires_sharding() -> None:
     config = FakeConfig(None)
     config.options["fuzz_seeds"] = False
@@ -85,6 +124,92 @@ def test_sharded_random_fuzzing_requires_shared_seed() -> None:
     config.options["shard"] = Shard(1, 2)
 
     with pytest.raises(pytest.UsageError, match="explicit shared --fuzz-seed"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_direct_pytest_rejects_unactivated_prairielearn_version() -> None:
+    config = FakeConfig(None)
+    config.options["prairielearn_version"] = "main"
+
+    with pytest.raises(pytest.UsageError, match="requires the pl-e2e-test launcher"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_invalid_active_runtime_is_a_usage_error_at_every_entry_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_runtime() -> None:
+        raise pytest_plugin.HarnessError("runtime environment is incomplete")
+
+    monkeypatch.setattr(pytest_plugin, "active_runtime", invalid_runtime)
+    config = cast(pytest.Config, FakeConfig(None))
+
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        pytest_plugin.pytest_configure(config)
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        pytest_plugin.pytest_report_header(config)
+    fixture = cast(Any, pytest_plugin.prairielearn_backend).__wrapped__
+    with pytest.raises(pytest.UsageError, match="runtime environment is incomplete"):
+        fixture(None, None)
+
+
+def test_direct_pytest_rejects_selector_mismatched_with_active_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+    config = FakeConfig(None)
+    config.options["prairielearn_version"] = "b" * 40
+
+    with pytest.raises(pytest.UsageError, match="does not match requested selector"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_direct_pytest_rejects_repository_mismatched_with_active_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+    config = FakeConfig(str(tmp_path / "other-repository"))
+
+    def reject(runtime: object, options: pytest_plugin.RuntimeOptions) -> None:
+        assert options.prairielearn_path == tmp_path / "other-repository"
+        raise pytest_plugin.HarnessError(
+            "active runtime does not match requested repository"
+        )
+
+    monkeypatch.setattr(pytest_plugin, "validate_active_runtime", reject)
+
+    with pytest.raises(pytest.UsageError, match="does not match requested repository"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
+def test_shard_report_identity_failure_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = FakeConfig(None)
+    config.options["fuzz_seeds"] = False
+    config.options["shard"] = Shard(1, 2)
+    config.options["shard_report"] = str(tmp_path / "report.json")
+
+    def fail_identity(course_root: Path) -> None:
+        raise pytest_plugin.HarnessError("not installed from Git")
+
+    monkeypatch.setattr(pytest_plugin, "current_identity", fail_identity)
+
+    with pytest.raises(pytest.UsageError, match="unable to identify PrairieLearn"):
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 

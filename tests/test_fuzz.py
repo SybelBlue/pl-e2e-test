@@ -7,6 +7,33 @@ from pathlib import Path
 import pytest
 
 from prairielearn_e2e import fuzz
+from prairielearn_e2e.errors import HarnessError
+from prairielearn_e2e.runtime import (
+    PrairieLearnIdentity,
+    RuntimeContext,
+    RuntimeOptions,
+)
+
+
+@pytest.fixture(autouse=True)
+def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    bootstrapped = False
+    context = RuntimeContext(
+        PrairieLearnIdentity(
+            "https://example.test/PrairieLearn.git", "latest", "a" * 40
+        ),
+        tmp_path / "runtime",
+        None,
+    )
+
+    def bootstrap(*args: object, **kwargs: object) -> None:
+        nonlocal bootstrapped
+        bootstrapped = True
+
+    monkeypatch.setattr(fuzz, "bootstrap_command", bootstrap)
+    monkeypatch.setattr(
+        fuzz, "active_runtime", lambda: context if bootstrapped else None
+    )
 
 
 def test_seed_count_validation() -> None:
@@ -15,6 +42,39 @@ def test_seed_count_validation() -> None:
         fuzz.positive_integer("0")
     with pytest.raises(argparse.ArgumentTypeError, match="must not exceed"):
         fuzz.positive_integer(str(2**32 + 1))
+
+
+def test_runtime_option_abbreviations_are_not_consumed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("questions/example/server.py")],
+    )
+    calls: list[list[str]] = []
+    monkeypatch.setattr(
+        fuzz,
+        "run_tests",
+        lambda arguments, **kwargs: calls.append(arguments) or 0,
+    )
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--prairielearn-v",
+                "release",
+            ]
+        )
+        == 0
+    )
+    assert "--prairielearn-v" in calls[0]
+    assert calls[0][:2] == ["--prairielearn-version", "a" * 40]
 
 
 def test_finds_changed_question_directories(tmp_path: Path) -> None:
@@ -195,6 +255,8 @@ def test_main_forwards_selected_questions_and_seed(
                 "custom settings.toml",
                 "--prairielearn-path",
                 "/tmp/prairielearn",
+                "--prairielearn-version",
+                "a" * 40,
                 "--seed-count",
                 "3",
                 "--fuzz-seed",
@@ -209,6 +271,60 @@ def test_main_forwards_selected_questions_and_seed(
     output = capsys.readouterr().out
     assert "E2E fuzz seed: 12345" in output
     assert "--config 'custom settings.toml'" in output
+
+
+def test_full_run_reason_is_logged_only_after_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda base, head, repository_root: [Path("serverFilesCourse/shared.py")],
+    )
+    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: 7)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 7
+    assert "testing every question" not in capsys.readouterr().out
+
+    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        fuzz,
+        "active_runtime",
+        lambda: RuntimeContext(
+            PrairieLearnIdentity(
+                "https://example.test/PrairieLearn.git", "latest", "a" * 40
+            ),
+            tmp_path / "runtime",
+            None,
+        ),
+    )
+    monkeypatch.setattr(fuzz, "run_tests", lambda *args, **kwargs: 0)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out.count("testing every question") == 1
+
+
+def test_inherited_diff_selection_skips_git_recomputation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    selection = fuzz.DiffSelection((Path("questions/example"),))
+    monkeypatch.setenv(
+        fuzz.DIFF_SELECTION_ENV,
+        fuzz.serialize_diff_selection(selection, "main", "HEAD", tmp_path),
+    )
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda *args: pytest.fail("inherited selections must not rerun git diff"),
+    )
+    monkeypatch.setattr(fuzz, "run_tests", lambda *args, **kwargs: 0)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 0
 
 
 def test_main_reports_invalid_pyproject(
@@ -271,6 +387,8 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
 
     assert calls == [
         [
+            "--prairielearn-version",
+            "a" * 40,
             "--seed-count",
             "2",
             "--fuzz-seed",
@@ -284,7 +402,10 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("Replay")
     )
-    assert replay == "Replay with: pl-e2e-test diff --fuzz-seed 9876"
+    assert replay == (
+        "Replay with: pl-e2e-test diff --fuzz-seed 9876 "
+        f"--prairielearn-version {'a' * 40}"
+    )
 
 
 def test_empty_diff_does_not_generate_a_seed(
@@ -299,6 +420,11 @@ def test_empty_diff_does_not_generate_a_seed(
         fuzz.secrets,
         "randbits",
         lambda bits: pytest.fail("empty diff must not generate a fuzz seed"),
+    )
+    monkeypatch.setattr(
+        fuzz,
+        "bootstrap_command",
+        lambda *args, **kwargs: pytest.fail("empty diff must not bootstrap a runtime"),
     )
 
     result = fuzz.main(
@@ -363,6 +489,8 @@ def test_sharded_diff_forwards_shard_report(
     )
     assert calls == [
         [
+            "--prairielearn-version",
+            "a" * 40,
             "--shard",
             "1/3",
             "--shard-report",
@@ -384,13 +512,27 @@ def test_empty_sharded_diff_writes_a_successful_report(
     monkeypatch.setattr(
         fuzz, "changed_files_between", lambda base, head, repository_root: []
     )
+    identity_calls: list[tuple[str, Path | None]] = []
+
+    def identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        identity_calls.append((options.selector, options.prairielearn_path))
+        return PrairieLearnIdentity(
+            "https://example.test/selected.git", options.selector, "a" * 40
+        )
+
+    monkeypatch.setattr(fuzz, "resolve_identity", identity)
     report = tmp_path / "empty.pl-e2e-report.json"
+    local = tmp_path / "PrairieLearn"
 
     assert (
         fuzz.main(
             [
                 "--course-root",
                 str(tmp_path),
+                "--prairielearn-path",
+                str(local),
+                "--prairielearn-version",
+                "release",
                 "--fuzz-seed",
                 "12345",
                 "--shard",
@@ -406,3 +548,71 @@ def test_empty_sharded_diff_writes_a_successful_report(
     assert payload["exit_status"] == 0
     assert payload["shard"] == {"index": 2, "count": 3}
     assert payload["suite"]["full_nodeids"] == []
+    assert payload["prairielearn"] == {
+        "url": "https://example.test/selected.git",
+        "selector": "release",
+        "commit": "a" * 40,
+    }
+    assert identity_calls == [("release", local)]
+
+
+def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    def fail_identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        raise HarnessError(f"no Git source for {options.course_root}")
+
+    monkeypatch.setattr(fuzz, "resolve_identity", fail_identity)
+
+    with pytest.raises(SystemExit) as error:
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "unable to identify PrairieLearn" in capsys.readouterr().err
+
+
+def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pl-e2e-test]\nprairielearnVersion = 3\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    with pytest.raises(SystemExit) as error:
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "prairielearnVersion must be a non-empty string" in capsys.readouterr().err

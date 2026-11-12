@@ -20,7 +20,25 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
+from .errors import HarnessError
+from .fuzz import (
+    DIFF_SELECTION_ENV,
+    DiffSelection,
+    git_repository_root,
+    inherited_diff_selection,
+    log_full_question_run,
+    parse_diff_references,
+    select_diff,
+    serialize_diff_selection,
+)
 from .reporting import ReportError, merge_reports
+from .runtime import (
+    active_runtime,
+    bootstrap_command,
+    pin_prairielearn_version,
+    resolve_identity,
+    runtime_options,
+)
 
 
 @dataclass
@@ -75,6 +93,18 @@ def _stop(children: Sequence[_Child]) -> None:
             process.wait()
 
 
+def _diff_selection(
+    arguments: Sequence[str], course_root: Path
+) -> tuple[DiffSelection, str]:
+    base, head = parse_diff_references(arguments)
+    repository_root = git_repository_root(course_root)
+    inherited = inherited_diff_selection(base, head, repository_root)
+    selection = (
+        inherited if inherited is not None else select_diff(base, head, repository_root)
+    )
+    return selection, serialize_diff_selection(selection, base, head, repository_root)
+
+
 def run_parallel(
     arguments: Sequence[str],
     *,
@@ -98,15 +128,64 @@ def run_parallel(
         raise ValueError("shard_count must be a positive integer")
     forwarded, seed = _arguments(arguments, command)
     root = Path(course_root or Path.cwd()).resolve()
-    console = Console()
-    invocation = [sys.executable, "-m", "prairielearn_e2e"]
+    output_path = None if junitxml is None else Path(junitxml)
+    if output_path is not None and not output_path.is_absolute():
+        output_path = root / output_path
+    bootstrap_arguments = [
+        "parallel",
+        "--course-root",
+        os.fspath(root),
+        "--shard-count",
+        str(shard_count),
+    ]
+    if output_path is not None:
+        bootstrap_arguments.extend(("--junitxml", os.fspath(output_path)))
+    bootstrap_arguments.extend((command, "--", *forwarded))
+    selection: DiffSelection | None = None
+    selection_environment: str | None = None
+    requires_runtime = command != "diff"
     if command == "diff":
-        invocation.append("diff")
-    invocation.extend(forwarded)
+        selection, selection_environment = _diff_selection(forwarded, root)
+        requires_runtime = bool(selection.question_paths)
+        if not requires_runtime and active_runtime() is None:
+            identity = resolve_identity(runtime_options(forwarded, course_root=root))
+            forwarded = pin_prairielearn_version(forwarded, identity.commit)
+    if requires_runtime:
+        if selection_environment is None:
+            bootstrap_status = bootstrap_command(
+                bootstrap_arguments,
+                arguments=forwarded,
+                course_root=root,
+            )
+        else:
+            bootstrap_status = bootstrap_command(
+                bootstrap_arguments,
+                arguments=forwarded,
+                course_root=root,
+                extra_environment={DIFF_SELECTION_ENV: selection_environment},
+            )
+        if bootstrap_status is not None:
+            return bootstrap_status
+    if selection is not None and selection.full_run_files:
+        log_full_question_run(selection.full_run_files)
+    console = Console()
+    child_invocation = [sys.executable, "-m", "prairielearn_e2e"]
+    replay_invocation = ["pl-e2e-test"]
+    if command == "diff":
+        child_invocation.append("diff")
+        replay_invocation.append("diff")
+    child_invocation.extend(forwarded)
+    runtime = active_runtime()
+    replay_arguments = (
+        list(forwarded)
+        if runtime is None
+        else pin_prairielearn_version(forwarded, runtime.identity.commit)
+    )
+    replay_invocation.extend(replay_arguments)
     if seed is not None:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
     console.print(
-        f"Replay without sharding: {shlex.join(invocation)}",
+        f"Replay without sharding: {shlex.join(replay_invocation)}",
         markup=False,
         soft_wrap=True,
     )
@@ -147,13 +226,21 @@ def run_parallel(
                     try:
                         child.process = subprocess.Popen(
                             [
-                                *invocation,
+                                *child_invocation,
                                 "--shard",
                                 f"{index}/{shard_count}",
                                 "--shard-report",
                                 os.fspath(child.report),
                             ],
                             cwd=root,
+                            env=(
+                                {
+                                    **os.environ,
+                                    DIFF_SELECTION_ENV: selection_environment,
+                                }
+                                if selection_environment is not None
+                                else None
+                            ),
                             stdout=child.stdout,
                             stderr=child.stderr,
                             text=True,
@@ -200,9 +287,7 @@ def run_parallel(
                     console.print(Text.from_ansi(child.stdout.read().rstrip()))
                 if stderr:
                     console.print(Text.from_ansi(stderr.rstrip()))
-        output = (
-            directory / "results.xml" if junitxml is None else root / Path(junitxml)
-        )
+        output = directory / "results.xml" if output_path is None else output_path
         try:
             status = merge_reports([child.report for child in children], output)
         except (OSError, ReportError) as exc:
@@ -233,6 +318,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--junitxml", type=Path, help="retain merged JUnit output at this path"
     )
+    parser.add_argument("--course-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("command", choices=("run", "diff"))
     parser.add_argument(
         "arguments", nargs=argparse.REMAINDER, help="arguments to forward after --"
@@ -244,7 +330,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments,
             command=args.command,
             shard_count=args.shard_count,
+            course_root=args.course_root,
             junitxml=args.junitxml,
         )
-    except ValueError as exc:
+    except (HarnessError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))

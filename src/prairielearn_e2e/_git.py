@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-import os
+import re
 import subprocess
 from pathlib import Path
 from typing import Protocol
 
 _CACHE_REF_PREFIX = "refs/prairielearn-e2e/commits"
+_FULL_COMMIT = re.compile(r"[0-9a-fA-F]{40}")
 
 
 class _GitError(RuntimeError):
@@ -33,12 +34,17 @@ class _GitBackend(Protocol):  # noqa: PYI046 - used by repository.py and test do
 
     def archive_elements(self, repository: Path, commit: str) -> bytes: ...
 
+    def archive_runtime(self, repository: Path, commit: str) -> bytes: ...
+
+    def cached_commits(self, repository: Path) -> tuple[str, ...]: ...
+
 
 def _run(
     arguments: list[str],
     *,
     stdout: int | None = None,
     check: bool = True,
+    cwd: Path | None = None,
     env: dict[str, str] | None = None,
 ) -> subprocess.CompletedProcess[bytes]:
     try:
@@ -47,6 +53,7 @@ def _run(
             check=check,
             stdout=stdout,
             stderr=subprocess.PIPE,
+            cwd=cwd,
             env=env,
         )
     except FileNotFoundError as exc:
@@ -97,7 +104,6 @@ class _SubprocessGitBackend:
             ],
             stdout=subprocess.DEVNULL,
             check=False,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"},
         )
         return result.returncode == 0
 
@@ -152,6 +158,22 @@ class _SubprocessGitBackend:
         raise _GitFetchError(f"Git fetch failed: {detail}")
 
     def archive_elements(self, repository: Path, commit: str) -> bytes:
+        return self._archive(repository, commit, "elements")
+
+    def archive_runtime(self, repository: Path, commit: str) -> bytes:
+        return self._archive(
+            repository,
+            commit,
+            "elements",
+            "python",
+        )
+
+    def _archive(
+        self,
+        repository: Path,
+        commit: str,
+        *paths: str,
+    ) -> bytes:
         result = _run(
             [
                 "git",
@@ -160,8 +182,30 @@ class _SubprocessGitBackend:
                 "archive",
                 "--format=tar",
                 f"{commit}:apps/prairielearn",
-                "elements",
+                *paths,
             ],
             stdout=subprocess.PIPE,
         )
         return result.stdout
+
+    def cached_commits(self, repository: Path) -> tuple[str, ...]:
+        result = _run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "for-each-ref",
+                "--format=%(objectname)",
+                _CACHE_REF_PREFIX,
+            ],
+            stdout=subprocess.PIPE,
+        )
+        return tuple(
+            sorted(
+                {
+                    line.decode(errors="replace").strip().lower()
+                    for line in result.stdout.splitlines()
+                    if line.strip()
+                }
+            )
+        )

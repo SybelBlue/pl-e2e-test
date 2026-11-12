@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import secrets
 import shlex
+import shutil
 import sys
 import time
 import warnings
 from collections.abc import Generator, Hashable
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import Any, cast
 
@@ -19,6 +21,14 @@ from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
+from .runtime import (
+    RuntimeContext,
+    RuntimeOptions,
+    active_runtime,
+    current_identity,
+    runtime_matches_selector,
+    validate_active_runtime,
+)
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
@@ -26,6 +36,15 @@ _REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
 _EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _EXPECTED_ERROR_AUDIT_KEY: pytest.StashKey[ExpectedErrorAudit] = pytest.StashKey()
 _active_recorder: ShardReportRecorder | None = None
+
+
+def _active_runtime() -> RuntimeContext | None:
+    try:
+        return active_runtime()
+    except HarnessError as exc:
+        raise pytest.UsageError(
+            f"unable to use active PrairieLearn runtime: {exc}"
+        ) from exc
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -54,6 +73,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "PrairieLearn Git repository containing the installed pinned revision "
             "(default: managed user cache)"
+        ),
+    )
+    group.addoption(
+        "--prairielearn-version",
+        metavar="SELECTOR",
+        help=(
+            "PrairieLearn selector: latest, full commit, or unambiguous branch/tag "
+            "(default: tool.pl-e2e-test.prairielearnVersion or latest)"
         ),
     )
     group.addoption(
@@ -101,6 +128,34 @@ def _course_root(config: pytest.Config) -> Path:
 def pytest_configure(config: pytest.Config) -> None:
     global _active_recorder
 
+    selected_version = cast(str | None, config.getoption("prairielearn_version"))
+    runtime = _active_runtime()
+    if selected_version is not None:
+        if runtime is None:
+            raise pytest.UsageError(
+                "--prairielearn-version requires the pl-e2e-test launcher so the "
+                "selected PrairieLearn Python package and elements can be activated"
+            )
+        if not runtime_matches_selector(runtime, selected_version):
+            raise pytest.UsageError(
+                f"active PrairieLearn runtime {runtime.identity.commit} does not "
+                f"match requested selector {selected_version!r}"
+            )
+    selected_path = cast(str | None, config.getoption("prairielearn_path"))
+    if runtime is not None and selected_path is not None:
+        try:
+            validate_active_runtime(
+                runtime,
+                RuntimeOptions(
+                    course_root=_course_root(config),
+                    config_path=None,
+                    selector=selected_version or runtime.identity.selector,
+                    prairielearn_path=Path(selected_path).resolve(),
+                ),
+            )
+        except HarnessError as exc:
+            raise pytest.UsageError(str(exc)) from exc
+
     expected_error_audit = ExpectedErrorAudit()
     config.stash[_EXPECTED_ERROR_AUDIT_KEY] = expected_error_audit
 
@@ -143,8 +198,17 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(
                 f"unable to replace shard report {report_path}: {exc}"
             ) from exc
+        try:
+            identity = current_identity(_course_root(config))
+        except (HarnessError, PackageNotFoundError) as exc:
+            raise pytest.UsageError(
+                f"unable to identify PrairieLearn for shard report: {exc}"
+            ) from exc
         recorder = ShardReportRecorder(
-            path=report_path, shard=cast(Shard, shard), fuzz_seed=fuzz_seed
+            path=report_path,
+            shard=cast(Shard, shard),
+            fuzz_seed=fuzz_seed,
+            prairielearn=identity,
         )
         recorder.expected_error_audit = expected_error_audit
         config.stash[_REPORTER_KEY] = recorder
@@ -162,6 +226,13 @@ def pytest_report_header(config: pytest.Config) -> str | None:
         return None
 
     lines: list[str] = []
+    runtime = _active_runtime()
+    if runtime is not None:
+        lines.append(
+            "PrairieLearn: "
+            f"{runtime.identity.url}@{runtime.identity.commit} "
+            f"(selector {runtime.identity.selector!r})"
+        )
     if shard is not None:
         lines.append(f"E2E shard: {shard}")
     if paths:
@@ -175,6 +246,8 @@ def pytest_report_header(config: pytest.Config) -> str | None:
             lines.append(seed_list)
         elif fuzz_seeds:
             replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
+            if runtime is not None:
+                replay += f" --prairielearn-version {runtime.identity.commit}"
             if prairielearn_path is not None:
                 replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
             config_path = cast(str | None, config.getoption("e2e_config"))
@@ -389,10 +462,26 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         _active_recorder = None
 
 
+def _isolated_runtime_elements(runtime_root: Path, destination: Path) -> Path:
+    elements = destination / "elements"
+    shutil.copytree(runtime_root / "elements", elements)
+    return elements
+
+
 @pytest.fixture(scope="session")
 def prairielearn_backend(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> PrairieLearnBackend:
+    runtime = _active_runtime()
+    if runtime is not None:
+        elements = _isolated_runtime_elements(
+            runtime.root, tmp_path_factory.mktemp("prairielearn-runtime")
+        )
+        return PrairieLearnBackend(
+            course_root=_course_root(request.config),
+            core_elements_path=elements,
+            commit=runtime.identity.commit,
+        )
     clone = cast(str | None, request.config.getoption("prairielearn_path"))
     return PrairieLearnBackend.from_environment(
         _course_root(request.config),

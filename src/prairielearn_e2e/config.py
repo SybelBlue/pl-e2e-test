@@ -14,6 +14,7 @@ class HarnessConfig:
         'pl-sketch[read-only="true"]',
         'pl-sketch[read-only="1"]',
     )
+    prairielearn_version: str = "latest"
 
 
 DEFAULT_CONFIG = HarnessConfig()
@@ -58,7 +59,16 @@ def load_config(
             )
         return tuple(values)
 
+    prairielearn_version = config.get(
+        "prairielearnVersion", DEFAULT_CONFIG.prairielearn_version
+    )
+    if not isinstance(prairielearn_version, str) or not prairielearn_version.strip():
+        raise TypeError(
+            "tool.pl-e2e-test.prairielearnVersion must be a non-empty string"
+        )
+
     return HarnessConfig(
+        prairielearn_version=prairielearn_version.strip(),
         element_solution_answer_selectors=selectors(
             "elementSolutionSelectors", DEFAULT_CONFIG.element_solution_answer_selectors
         ),

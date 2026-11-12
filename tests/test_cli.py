@@ -16,7 +16,9 @@ def _stub(calls: list[Sequence[str]], result: int = 0):
     return _main
 
 
-@pytest.mark.parametrize("command", ["diff", "add-seed", "reports", "parallel"])
+@pytest.mark.parametrize(
+    "command", ["diff", "add-seed", "reports", "parallel", "instances"]
+)
 def test_dispatches_known_commands_to_their_module(
     monkeypatch: pytest.MonkeyPatch, command: str
 ) -> None:
@@ -31,7 +33,7 @@ def test_no_command_falls_through_to_the_test_runner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Sequence[str]] = []
-    monkeypatch.setattr(cli, "runner", type("_Runner", (), {"main": _stub(calls)}))
+    monkeypatch.setattr(cli, "_run", _stub(calls))
 
     assert cli.main(["--question-path", "questions/example", "-k", "sample"]) == 0
     assert calls == [["--question-path", "questions/example", "-k", "sample"]]
@@ -41,7 +43,7 @@ def test_bare_invocation_falls_through_to_the_test_runner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     calls: list[Sequence[str]] = []
-    monkeypatch.setattr(cli, "runner", type("_Runner", (), {"main": _stub(calls)}))
+    monkeypatch.setattr(cli, "_run", _stub(calls))
 
     assert cli.main([]) == 0
     assert calls == [[]]
@@ -60,7 +62,15 @@ def test_help_command_with_no_argument_prints_top_level_help(
     assert cli.main(["help"]) == 0
     out = capsys.readouterr().out
     assert "Commands:" in out
-    for command in ("diff", "add-seed", "reports", "parallel", "version", "help"):
+    for command in (
+        "diff",
+        "add-seed",
+        "reports",
+        "parallel",
+        "instances",
+        "version",
+        "help",
+    ):
         assert command in out
 
 

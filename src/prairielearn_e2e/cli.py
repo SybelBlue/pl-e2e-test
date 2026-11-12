@@ -4,15 +4,45 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Sequence
+from importlib import import_module
 from importlib.metadata import version
 
-from . import fuzz, parallel, regression, reporting, runner
+
+def _module_main(module_name: str, argv: Sequence[str]) -> int:
+    module = import_module(f".{module_name}", __package__)
+    return module.main(argv)
+
+
+def _diff(argv: Sequence[str]) -> int:
+    return _module_main("fuzz", argv)
+
+
+def _parallel(argv: Sequence[str]) -> int:
+    return _module_main("parallel", argv)
+
+
+def _add_seed(argv: Sequence[str]) -> int:
+    return _module_main("regression", argv)
+
+
+def _reports(argv: Sequence[str]) -> int:
+    return _module_main("reporting", argv)
+
+
+def _instances(argv: Sequence[str]) -> int:
+    return _module_main("instances", argv)
+
+
+def _run(argv: Sequence[str]) -> int:
+    return _module_main("runner", argv)
+
 
 _SUBCOMMANDS = {
-    "diff": fuzz.main,
-    "parallel": parallel.main,
-    "add-seed": regression.main,
-    "reports": reporting.main,
+    "diff": _diff,
+    "parallel": _parallel,
+    "add-seed": _add_seed,
+    "reports": _reports,
+    "instances": _instances,
 }
 
 _TOP_LEVEL_HELP = """\
@@ -27,6 +57,7 @@ Commands:
   diff        fuzz questions changed between two Git refs
   add-seed    record a concrete regression seed for a question
   reports     merge parallel shard reports into one terminal/JUnit report
+  instances   show configured, installed, cached, and local PrairieLearn revisions
   version     show the installed pl-e2e-test version
   help        show this message, or `pl-e2e-test help COMMAND` for one command
 """
@@ -51,7 +82,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     arguments = list(sys.argv[1:] if argv is None else argv)
     if arguments and arguments[0] in _COMMANDS:
         return _COMMANDS[arguments[0]](arguments[1:])
-    return runner.main(arguments)
+    return _run(arguments)
 
 
 if __name__ == "__main__":
