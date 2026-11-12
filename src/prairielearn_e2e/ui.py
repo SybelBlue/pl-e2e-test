@@ -32,7 +32,7 @@ def make_console(*, color: ColorChoice = "auto", stderr: bool = False) -> Consol
         force_terminal = True
     elif os.environ.get("NO_COLOR"):
         no_color = True
-        force_terminal = False
+        force_terminal = None
     elif _forced_color():
         no_color = False
         force_terminal = True

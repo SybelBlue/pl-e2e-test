@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import sys
 from collections.abc import Callable
 from importlib.metadata import version
@@ -16,6 +17,7 @@ from prairielearn_e2e import (
     reporting,
     runner,
 )
+from prairielearn_e2e.ui import make_console
 
 
 def test_bare_invocation_prints_help(
@@ -264,3 +266,21 @@ def test_help_color_policy(
 
     assert cli.main(["--color", "never", "--help"]) == 0
     assert "\x1b[" not in capsys.readouterr().out
+
+
+def test_no_color_preserves_terminal_interactivity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class TtyBuffer(io.StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    output = TtyBuffer()
+    monkeypatch.setattr(sys, "stdout", output)
+    monkeypatch.setenv("NO_COLOR", "1")
+
+    console = make_console()
+    console.print("plain", style="bold red")
+
+    assert console.is_terminal
+    assert output.getvalue() == "plain\n"
