@@ -21,6 +21,7 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
 from .errors import HarnessError
+from .fuzz import changed_question_paths
 from .reporting import ReportError, merge_reports
 from .runtime import bootstrap_command
 
@@ -77,6 +78,19 @@ def _stop(children: Sequence[_Child]) -> None:
             process.wait()
 
 
+def _diff_requires_runtime(arguments: Sequence[str], course_root: Path) -> bool:
+    parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False, exit_on_error=False
+    )
+    parser.add_argument("--base", default="main")
+    parser.add_argument("--head", default="HEAD")
+    try:
+        options, _ = parser.parse_known_args(arguments)
+    except argparse.ArgumentError as exc:
+        raise ValueError(str(exc)) from exc
+    return bool(changed_question_paths(options.base, options.head, course_root))
+
+
 def run_parallel(
     arguments: Sequence[str],
     *,
@@ -111,13 +125,14 @@ def run_parallel(
     if output_path is not None:
         bootstrap_arguments.extend(("--junitxml", os.fspath(output_path)))
     bootstrap_arguments.extend((command, "--", *forwarded))
-    bootstrap_status = bootstrap_command(
-        bootstrap_arguments,
-        arguments=forwarded,
-        course_root=root,
-    )
-    if bootstrap_status is not None:
-        return bootstrap_status
+    if command != "diff" or _diff_requires_runtime(forwarded, root):
+        bootstrap_status = bootstrap_command(
+            bootstrap_arguments,
+            arguments=forwarded,
+            course_root=root,
+        )
+        if bootstrap_status is not None:
+            return bootstrap_status
     console = Console()
     invocation = [sys.executable, "-m", "prairielearn_e2e"]
     if command == "diff":

@@ -366,6 +366,13 @@ def test_real_no_change_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
             check=True,
             env={**os.environ, "GIT_CONFIG_NOSYSTEM": "1"},
         )
+    monkeypatch.setattr(
+        parallel,
+        "bootstrap_command",
+        lambda *args, **kwargs: pytest.fail(
+            "parallel empty diffs must not bootstrap a runtime"
+        ),
+    )
     assert (
         run_parallel(
             ["--base", "HEAD"],

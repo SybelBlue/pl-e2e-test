@@ -188,6 +188,16 @@ def changed_files_between(base: str, head: str, repository_root: Path) -> list[P
     return [Path(os.fsdecode(path)) for path in result.stdout.split(b"\0") if path]
 
 
+def changed_question_paths(base: str, head: str, repository_root: Path) -> list[Path]:
+    """Return the question paths selected by a diff and the course ignore rules."""
+
+    ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
+    changed_files = changed_files_between(base, head, repository_root)
+    return question_paths_from_changed_files(
+        changed_files, repository_root, ignored_patterns
+    )
+
+
 def positive_integer(value: str) -> int:
     parsed = int(value)
     if parsed < 1:
@@ -266,13 +276,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
+        changed_files = changed_files_between(args.base, args.head, repository_root)
+        question_paths = question_paths_from_changed_files(
+            changed_files, repository_root, ignored_patterns
+        )
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
-
-    changed_files = changed_files_between(args.base, args.head, repository_root)
-    question_paths = question_paths_from_changed_files(
-        changed_files, repository_root, ignored_patterns
-    )
     if not question_paths:
         print("No non-ignored changed questions; skipping end-to-end fuzz tests.")
         if args.shard_report is not None:
