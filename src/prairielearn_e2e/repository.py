@@ -300,9 +300,7 @@ class PrairieLearnRepository:
             with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
                 cached = self._runtime_at(destination)
                 if cached is not None:
-                    os.utime(destination)
-                    self._record_runtime_source(destination.parent)
-                    self._prune_stale_runtimes(destination)
+                    self._maintain_runtime_cache(destination)
                     return cached
                 with tempfile.TemporaryDirectory(
                     prefix=f".{destination.name}-", dir=destination.parent
@@ -316,8 +314,7 @@ class PrairieLearnRepository:
                     temporary.rename(destination)
                 runtime = self._runtime_at(destination)
                 assert runtime is not None
-                self._record_runtime_source(destination.parent)
-                self._prune_stale_runtimes(destination)
+                self._maintain_runtime_cache(destination)
                 return runtime
         except Timeout as exc:
             raise HarnessError(
@@ -329,8 +326,23 @@ class PrairieLearnRepository:
                 f"Unable to materialize PrairieLearn runtime cache {destination}: {exc}"
             ) from exc
 
+    def _maintain_runtime_cache(self, current: Path) -> None:
+        """Best-effort recency, inventory, and pruning bookkeeping."""
+
+        for operation in (
+            lambda: os.utime(current),
+            lambda: self._record_runtime_source(current.parent),
+            lambda: self._prune_stale_runtimes(current),
+        ):
+            try:
+                operation()
+            except OSError:
+                pass
+
     def _record_runtime_source(self, runtime_root: Path) -> None:
         source_path = runtime_root / _RUNTIME_SOURCE_FILENAME
+        if source_path.is_file():
+            return
         with tempfile.NamedTemporaryFile(
             mode="w",
             encoding="utf-8",

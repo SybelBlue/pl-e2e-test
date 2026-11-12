@@ -174,6 +174,51 @@ def test_persistent_runtime_is_materialized_once_at_a_stable_path(
     assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
 
 
+def test_persistent_runtime_reuse_ignores_read_only_bookkeeping(
+    monkeypatch: pytest.MonkeyPatch,
+    fs_root: Path,
+    git_backend: _StubGitBackend,
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "b" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    first = managed.materialize_runtime()
+
+    def unavailable(*args: object, **kwargs: object) -> None:
+        del args, kwargs
+        raise PermissionError("read-only cache")
+
+    monkeypatch.setattr(repository.os, "utime", unavailable)
+    monkeypatch.setattr(
+        repository.PrairieLearnRepository, "_record_runtime_source", unavailable
+    )
+    monkeypatch.setattr(
+        repository.PrairieLearnRepository, "_prune_stale_runtimes", unavailable
+    )
+
+    assert managed.materialize_runtime() == first
+    assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
+
+
+def test_persistent_runtime_source_metadata_is_not_rewritten(
+    monkeypatch: pytest.MonkeyPatch,
+    fs_root: Path,
+    git_backend: _StubGitBackend,
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "b" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    first = managed.materialize_runtime()
+
+    monkeypatch.setattr(
+        repository.tempfile,
+        "NamedTemporaryFile",
+        lambda *args, **kwargs: pytest.fail("existing metadata must not be rewritten"),
+    )
+
+    assert managed.materialize_runtime() == first
+
+
 def test_persistent_runtime_reuses_an_explicit_local_source(
     fs_root: Path, git_backend: _StubGitBackend
 ) -> None:
