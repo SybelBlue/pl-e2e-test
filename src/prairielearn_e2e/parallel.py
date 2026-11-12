@@ -23,7 +23,7 @@ from rich.text import Text
 from .errors import HarnessError
 from .fuzz import changed_question_paths, git_repository_root, parse_diff_references
 from .reporting import ReportError, merge_reports
-from .runtime import active_runtime, bootstrap_command
+from .runtime import active_runtime, bootstrap_command, pin_prairielearn_version
 
 
 @dataclass
@@ -84,26 +84,6 @@ def _diff_requires_runtime(arguments: Sequence[str], course_root: Path) -> bool:
     return bool(changed_question_paths(base, head, repository_root))
 
 
-def _replay_arguments(arguments: Sequence[str]) -> list[str]:
-    runtime = active_runtime()
-    if runtime is None:
-        return list(arguments)
-    replay: list[str] = []
-    skip_value = False
-    for argument in arguments:
-        if skip_value:
-            skip_value = False
-            continue
-        if argument == "--prairielearn-version":
-            skip_value = True
-            continue
-        if argument.startswith("--prairielearn-version="):
-            continue
-        replay.append(argument)
-    replay.extend(("--prairielearn-version", runtime.identity.commit))
-    return replay
-
-
 def run_parallel(
     arguments: Sequence[str],
     *,
@@ -155,7 +135,13 @@ def run_parallel(
         child_invocation.append("diff")
         replay_invocation.append("diff")
     child_invocation.extend(forwarded)
-    replay_invocation.extend(_replay_arguments(forwarded))
+    runtime = active_runtime()
+    replay_arguments = (
+        list(forwarded)
+        if runtime is None
+        else pin_prairielearn_version(forwarded, runtime.identity.commit)
+    )
+    replay_invocation.extend(replay_arguments)
     if seed is not None:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
     console.print(

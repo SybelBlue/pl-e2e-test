@@ -21,6 +21,7 @@ from .runner import run_tests
 from .runtime import (
     active_runtime,
     bootstrap_command,
+    pin_prairielearn_version,
     resolve_identity,
     runtime_options,
 )
@@ -374,8 +375,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         runtime.identity.commit if runtime is not None else args.prairielearn_version
     )
     if selected_version is not None:
-        replay_arguments.extend(("--prairielearn-version", selected_version))
-        test_arguments.extend(("--prairielearn-version", selected_version))
+        replay_arguments = pin_prairielearn_version(replay_arguments, selected_version)
+        test_arguments = pin_prairielearn_version(test_arguments, selected_version)
     if shard is not None:
         replay_arguments.extend(("--shard", str(shard)))
         test_arguments.extend(("--shard", str(shard)))

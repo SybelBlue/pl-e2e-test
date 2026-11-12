@@ -140,6 +140,26 @@ def test_runtime_options_default_latest_and_cli_override(tmp_path: Path) -> None
     assert overridden.selector == "f" * 40
 
 
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        ["--prairielearn-version", "release", "-q"],
+        ["--prairielearn-version=release", "-q"],
+        ["-q"],
+    ],
+)
+def test_pin_prairielearn_version_replaces_the_replay_selector(
+    arguments: list[str],
+) -> None:
+    commit = "a" * 40
+
+    assert runtime.pin_prairielearn_version(arguments, commit) == [
+        "-q",
+        "--prairielearn-version",
+        commit,
+    ]
+
+
 def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

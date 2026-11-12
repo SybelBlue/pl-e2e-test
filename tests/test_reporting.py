@@ -69,12 +69,9 @@ def _write_report(
     expected_error_matched: bool = False,
     prairielearn: PrairieLearnIdentity | None = None,
 ) -> None:
-    if prairielearn is None:
-        recorder = ShardReportRecorder(path, shard, fuzz_seed)
-    else:
-        recorder = ShardReportRecorder(
-            path, shard, fuzz_seed, prairielearn=prairielearn
-        )
+    recorder = ShardReportRecorder(
+        path, shard, fuzz_seed, prairielearn=prairielearn or TEST_IDENTITY
+    )
     recorder.set_collection(full, selected)
     recorder.reports.extend(reports)
     if expected_error is not None:
@@ -304,7 +301,9 @@ def test_merge_includes_collection_interruptions_and_warnings(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     report = tmp_path / "only.pl-e2e-report.json"
-    recorder = ShardReportRecorder(report, Shard(1, 1), 12345)
+    recorder = ShardReportRecorder(
+        report, Shard(1, 1), 12345, prairielearn=TEST_IDENTITY
+    )
     recorder.set_collection([], [])
     recorder.collection_errors.append(
         {

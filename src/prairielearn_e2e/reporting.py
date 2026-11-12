@@ -23,7 +23,7 @@ import pytest
 from ._git import _FULL_COMMIT
 from .discovery import LIFECYCLE_METHODS
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
-from .runtime import PrairieLearnIdentity, current_identity
+from .runtime import PrairieLearnIdentity
 from .sharding import Shard
 
 REPORT_SCHEMA_VERSION = 3
@@ -102,7 +102,7 @@ class ShardReportRecorder:
     path: Path
     shard: Shard
     fuzz_seed: int | None
-    prairielearn: PrairieLearnIdentity = field(default_factory=current_identity)
+    prairielearn: PrairieLearnIdentity
     started_at: str = field(default_factory=_now)
     started_monotonic: float = field(default_factory=time.monotonic)
     full_nodeids: list[str] = field(default_factory=list)

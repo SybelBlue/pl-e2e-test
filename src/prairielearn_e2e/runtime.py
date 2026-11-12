@@ -259,6 +259,25 @@ def runtime_matches_selector(runtime: RuntimeContext, selector: str) -> bool:
     )
 
 
+def pin_prairielearn_version(arguments: Sequence[str], commit: str) -> list[str]:
+    """Replace any PrairieLearn selector with one exact replay revision."""
+
+    pinned: list[str] = []
+    skip_value = False
+    for argument in arguments:
+        if skip_value:
+            skip_value = False
+            continue
+        if argument == "--prairielearn-version":
+            skip_value = True
+            continue
+        if argument.startswith("--prairielearn-version="):
+            continue
+        pinned.append(argument)
+    pinned.extend(("--prairielearn-version", commit))
+    return pinned
+
+
 def validate_active_runtime(runtime: RuntimeContext, options: RuntimeOptions) -> None:
     """Reject options that request a different runtime than the inherited one."""
 
