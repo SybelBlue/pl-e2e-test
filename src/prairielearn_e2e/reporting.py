@@ -769,15 +769,22 @@ class NativeReporter:
     def pytest_collection_finish(self, session: pytest.Session) -> None:
         self.nodeids = [item.nodeid for item in session.items]
         self.variant_totals.update(_variant_label(nodeid) for nodeid in self.nodeids)
-        if self.context.verbose:
-            from .pytest_plugin import pytest_report_header
+        from .pytest_plugin import pytest_report_header
 
-            try:
-                header = pytest_report_header(session.config)
-            except ValueError:
-                header = None
-            if header:
-                self.context.out.print(header, style="dim", markup=False)
+        try:
+            header = pytest_report_header(session.config)
+        except ValueError:
+            header = None
+        if header:
+            lines = header.splitlines()
+            if not self.context.verbose:
+                lines = [
+                    line
+                    for line in lines
+                    if line.startswith(("E2E fuzz seed:", "Replay with:"))
+                ]
+            if lines:
+                self.context.out.print("\n".join(lines), style="dim", markup=False)
         if self.context.quiet:
             return
         total = len(self.nodeids)

@@ -343,11 +343,11 @@ def test_real_shards_match_serial_replay(
             shard_count=3,
             course_root=tmp_path,
             junitxml="parallel.xml",
-            context=CliContext(verbose=1),
         )
         == 0
     )
     output = capsys.readouterr().out
+    assert "E2E fuzz seed: 42" in output.splitlines()
     replay = next(
         line.removeprefix("Replay without sharding: ")
         for line in output.splitlines()

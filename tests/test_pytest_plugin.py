@@ -423,6 +423,26 @@ def test_native_reporter_retains_terminal_apis_and_external_summaries(
     assert "collected 1 item" not in rendered
 
 
+def test_native_reporter_always_shows_random_fuzz_seed_replay(
+    monkeypatch: pytest.MonkeyPatch, pytester: pytest.Pytester
+) -> None:
+    monkeypatch.setattr(pytest_plugin.secrets, "randbits", lambda bits: 12345)
+    pytester.makepyfile("def test_pass(): pass")
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        "--question-path",
+        "questions/example",
+        "--fuzz-seeds",
+        plugins=[pytest_plugin, NativeReporter(_native_context(output))],
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    rendered = output.getvalue()
+    assert "E2E fuzz seed: 12345" in rendered
+    assert "Replay with: pl-e2e-test run --fuzz-seed 12345" in rendered
+
+
 def test_native_reporter_double_quiet_is_silent_on_success(
     pytester: pytest.Pytester,
 ) -> None:

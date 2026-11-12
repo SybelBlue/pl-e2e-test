@@ -8,12 +8,12 @@ import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import IO, Generator
+from typing import IO
 
 from rich.console import Console
 from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
@@ -233,9 +233,9 @@ def run_parallel(
     replay_invocation.extend(replay_arguments)
     if pytest_forwarded:
         replay_invocation.extend(("--", *pytest_forwarded))
-    if seed is not None and ui.verbose:
+    if seed is not None and ui.quiet == 0:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
-    if ui.verbose:
+    if ui.quiet == 0:
         console.print(
             f"Replay without sharding: {shlex.join(replay_invocation)}",
             markup=False,

@@ -374,7 +374,6 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
                 "2",
                 "--fuzz-seed",
                 "9876",
-                "-v",
             ]
         )
         == 0
@@ -392,11 +391,9 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
             "questions/example",
         ]
     ]
-    replay = next(
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("Replay")
-    )
+    output = capsys.readouterr().out.splitlines()
+    assert "E2E fuzz seed: 9876" in output
+    replay = next(line for line in output if line.startswith("Replay"))
     assert replay == (
         "Replay with: pl-e2e-test diff --fuzz-seed 9876 "
         f"--prairielearn-version {'a' * 40}"
