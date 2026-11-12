@@ -50,7 +50,7 @@ def test_subprocess_backend_manages_exact_revision(tmp_path: Path) -> None:
     backend.fetch_commit(repository, commit)
 
     assert backend.has_commit(repository, commit)
-    archive = backend.archive_elements(repository, commit)
+    archive = backend.archive_elements(repository, commit, allow_lazy_fetch=True)
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
         assert "elements/pl-example/info.json" in contents.getnames()
 

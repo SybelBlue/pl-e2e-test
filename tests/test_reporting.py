@@ -14,6 +14,7 @@ from prairielearn_e2e.reporting import (
     merge_reports,
     write_empty_shard_report,
 )
+from prairielearn_e2e.runtime import PrairieLearnIdentity
 from prairielearn_e2e.sharding import Shard
 
 
@@ -62,8 +63,14 @@ def _write_report(
     fuzz_seed: int | None = 12345,
     expected_error: tuple[str, str, str] | None = None,
     expected_error_matched: bool = False,
+    prairielearn: PrairieLearnIdentity | None = None,
 ) -> None:
-    recorder = ShardReportRecorder(path, shard, fuzz_seed)
+    if prairielearn is None:
+        recorder = ShardReportRecorder(path, shard, fuzz_seed)
+    else:
+        recorder = ShardReportRecorder(
+            path, shard, fuzz_seed, prairielearn=prairielearn
+        )
     recorder.set_collection(full, selected)
     recorder.reports.extend(reports)
     if expected_error is not None:
@@ -352,6 +359,28 @@ def test_merge_rejects_mixed_fuzz_seeds(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ReportError, match="fuzz seed does not match"):
+        merge_reports([first, second], tmp_path / "combined.xml")
+
+
+def test_merge_rejects_mixed_prairielearn_revisions(tmp_path: Path) -> None:
+    full = ["first", "second"]
+    first = tmp_path / "one.pl-e2e-report.json"
+    second = tmp_path / "two.pl-e2e-report.json"
+    _write_report(first, Shard(1, 2), full, ["first"], _complete("first"))
+    _write_report(
+        second,
+        Shard(2, 2),
+        full,
+        ["second"],
+        _complete("second"),
+        prairielearn=PrairieLearnIdentity(
+            "https://github.com/PrairieLearn/PrairieLearn.git",
+            "different",
+            "f" * 40,
+        ),
+    )
+
+    with pytest.raises(ReportError, match="PrairieLearn revisions do not match"):
         merge_reports([first, second], tmp_path / "combined.xml")
 
 

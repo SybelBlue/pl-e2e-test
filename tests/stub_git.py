@@ -25,6 +25,8 @@ class _StubGitBackend:
     initializations: list[tuple[Path, str]] = field(default_factory=list)
     fetches: list[tuple[Path, str]] = field(default_factory=list)
     archives: list[tuple[Path, str]] = field(default_factory=list)
+    runtime_archives: list[tuple[Path, str]] = field(default_factory=list)
+    archive_lazy_fetches: list[tuple[bool, bool]] = field(default_factory=list)
     archive_delay: float = 0
     maximum_active_archives: int = 0
     _active_archives: int = 0
@@ -79,9 +81,25 @@ class _StubGitBackend:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    def archive_elements(self, repository: Path, commit: str) -> bytes:
+    def archive_elements(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes:
+        self.archive_lazy_fetches.append((False, allow_lazy_fetch))
+        return self._archive_registered(repository, commit, runtime=False)
+
+    def archive_runtime(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes:
+        self.archive_lazy_fetches.append((True, allow_lazy_fetch))
+        return self._archive_registered(repository, commit, runtime=True)
+
+    def _archive_registered(
+        self, repository: Path, commit: str, *, runtime: bool
+    ) -> bytes:
         url = self.origin_url(repository)
-        self.archives.append((repository, commit))
+        (self.runtime_archives if runtime else self.archives).append(
+            (repository, commit)
+        )
         if not self.has_commit(repository, commit):
             raise _GitError(f"Revision {commit} is missing")
         if (url, commit) in self.archive_failures:
@@ -98,7 +116,7 @@ class _StubGitBackend:
         try:
             if self.archive_delay:
                 time.sleep(self.archive_delay)
-            return self._archive(files)
+            return self._archive(files, runtime=runtime)
         finally:
             with self._state_lock:
                 self._active_archives -= 1
@@ -111,14 +129,29 @@ class _StubGitBackend:
         if not self.is_repository(repository):
             raise _GitError(f"Not a Git repository: {repository}")
 
+    def cached_commits(self, repository: Path) -> tuple[str, ...]:
+        self._require_repository(repository)
+        root = repository / ".stub-git-commits"
+        if not root.is_dir():
+            return ()
+        return tuple(sorted(entry.name for entry in root.iterdir() if entry.is_file()))
+
     @staticmethod
-    def _archive(files: Mapping[str, _FileContents]) -> bytes:
+    def _archive(files: Mapping[str, _FileContents], *, runtime: bool = False) -> bytes:
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:") as archive:
-            elements = tarfile.TarInfo("elements")
-            elements.type = tarfile.DIRTYPE
-            elements.mode = 0o755
-            archive.addfile(elements)
+            roots = ("elements", "python") if runtime else ("elements",)
+            for root in roots:
+                directory = tarfile.TarInfo(root)
+                directory.type = tarfile.DIRTYPE
+                directory.mode = 0o755
+                archive.addfile(directory)
+            if runtime:
+                pyproject = b"[project]\nname='prairielearn'\nversion='0.0.0'\n"
+                entry = tarfile.TarInfo("python/pyproject.toml")
+                entry.size = len(pyproject)
+                entry.mode = 0o644
+                archive.addfile(entry, io.BytesIO(pyproject))
             for relative_path, contents in files.items():
                 data = contents.encode() if isinstance(contents, str) else contents
                 entry = tarfile.TarInfo(f"elements/{relative_path}")

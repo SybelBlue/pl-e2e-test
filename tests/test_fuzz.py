@@ -9,6 +9,11 @@ import pytest
 from prairielearn_e2e import fuzz
 
 
+@pytest.fixture(autouse=True)
+def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: None)
+
+
 def test_seed_count_validation() -> None:
     assert fuzz.positive_integer("1") == 1
     with pytest.raises(argparse.ArgumentTypeError, match="at least 1"):

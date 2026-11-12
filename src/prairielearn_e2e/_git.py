@@ -31,7 +31,15 @@ class _GitBackend(Protocol):  # noqa: PYI046 - used by repository.py and test do
 
     def fetch_commit(self, repository: Path, commit: str) -> None: ...
 
-    def archive_elements(self, repository: Path, commit: str) -> bytes: ...
+    def archive_elements(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes: ...
+
+    def archive_runtime(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes: ...
+
+    def cached_commits(self, repository: Path) -> tuple[str, ...]: ...
 
 
 def _run(
@@ -151,7 +159,31 @@ class _SubprocessGitBackend:
         )
         raise _GitFetchError(f"Git fetch failed: {detail}")
 
-    def archive_elements(self, repository: Path, commit: str) -> bytes:
+    def archive_elements(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes:
+        return self._archive(
+            repository, commit, "elements", allow_lazy_fetch=allow_lazy_fetch
+        )
+
+    def archive_runtime(
+        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
+    ) -> bytes:
+        return self._archive(
+            repository,
+            commit,
+            "elements",
+            "python",
+            allow_lazy_fetch=allow_lazy_fetch,
+        )
+
+    def _archive(
+        self,
+        repository: Path,
+        commit: str,
+        *paths: str,
+        allow_lazy_fetch: bool,
+    ) -> bytes:
         result = _run(
             [
                 "git",
@@ -160,8 +192,31 @@ class _SubprocessGitBackend:
                 "archive",
                 "--format=tar",
                 f"{commit}:apps/prairielearn",
-                "elements",
+                *paths,
+            ],
+            stdout=subprocess.PIPE,
+            env=None if allow_lazy_fetch else {**os.environ, "GIT_NO_LAZY_FETCH": "1"},
+        )
+        return result.stdout
+
+    def cached_commits(self, repository: Path) -> tuple[str, ...]:
+        result = _run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "for-each-ref",
+                "--format=%(objectname)",
+                _CACHE_REF_PREFIX,
             ],
             stdout=subprocess.PIPE,
         )
-        return result.stdout
+        return tuple(
+            sorted(
+                {
+                    line.decode(errors="replace").strip().lower()
+                    for line in result.stdout.splitlines()
+                    if line.strip()
+                }
+            )
+        )

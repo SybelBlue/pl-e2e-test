@@ -20,7 +20,9 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
+from .errors import HarnessError
 from .reporting import ReportError, merge_reports
+from .runtime import bootstrap_command
 
 
 @dataclass
@@ -98,6 +100,21 @@ def run_parallel(
         raise ValueError("shard_count must be a positive integer")
     forwarded, seed = _arguments(arguments, command)
     root = Path(course_root or Path.cwd()).resolve()
+    bootstrap_arguments = [
+        "parallel",
+        "--shard-count",
+        str(shard_count),
+    ]
+    if junitxml is not None:
+        bootstrap_arguments.extend(("--junitxml", os.fspath(junitxml)))
+    bootstrap_arguments.extend((command, "--", *forwarded))
+    bootstrap_status = bootstrap_command(
+        bootstrap_arguments,
+        arguments=forwarded,
+        course_root=root,
+    )
+    if bootstrap_status is not None:
+        return bootstrap_status
     console = Console()
     invocation = [sys.executable, "-m", "prairielearn_e2e"]
     if command == "diff":
@@ -246,5 +263,5 @@ def main(argv: Sequence[str] | None = None) -> int:
             shard_count=args.shard_count,
             junitxml=args.junitxml,
         )
-    except ValueError as exc:
+    except (HarnessError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))

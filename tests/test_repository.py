@@ -127,6 +127,78 @@ def test_managed_cache_fetches_and_reuses_exact_commit(
     assert len(git_backend.archives) == 2
 
 
+def test_managed_cache_materializes_selective_runtime_and_marks_it_ready(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "8" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    runtime = managed.materialize_runtime(fs_root / "runtime")
+    second = managed.materialize_runtime(fs_root / "runtime-again")
+
+    assert (runtime.python_path / "pyproject.toml").is_file()
+    assert (runtime.elements_path / "pl-example/info.json").is_file()
+    assert second.elements_path.is_dir()
+    assert managed.runtime_ready_commits() == {source.commit}
+    assert git_backend.runtime_archives == [
+        (managed.cache_path, source.commit),
+        (managed.cache_path, source.commit),
+    ]
+    assert git_backend.archives == []
+    assert len(git_backend.fetches) == 1
+    assert git_backend.archive_lazy_fetches == [(True, True), (True, True)]
+
+
+def test_local_runtime_override_never_fetches_or_marks_managed_cache(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/fork.git", "9" * 40)
+    selected = fs_root / "worktree"
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.create_repository(selected, source.url, (source.commit,), bare=False)
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    runtime = managed.materialize_runtime(fs_root / "runtime", selected)
+
+    assert runtime.elements_path.is_dir()
+    assert git_backend.fetches == []
+    assert git_backend.archive_lazy_fetches == [(True, False)]
+    assert managed.runtime_ready_commits() == frozenset()
+    assert not managed.runtime_metadata_path.exists()
+
+
+def test_discovers_every_managed_source_without_network(
+    monkeypatch: pytest.MonkeyPatch,
+    fs_root: Path,
+    git_backend: _StubGitBackend,
+) -> None:
+    cache_root = fs_root / "cache"
+    sources = (
+        PrairieLearnSource("https://example.test/first.git", "a" * 40),
+        PrairieLearnSource("https://example.test/second.git", "b" * 40),
+    )
+    for source in sources:
+        managed = fake_repository(source, git_backend, cache_root)
+        git_backend.create_repository(
+            managed.cache_path, source.url, (source.commit,), bare=True
+        )
+    first = fake_repository(sources[0], git_backend, cache_root)
+    first.runtime_metadata_path.write_text(
+        '{"schema_version": 1, "commits": ["' + sources[0].commit + '"]}'
+    )
+    monkeypatch.setattr(repository, "_SubprocessGitBackend", lambda: git_backend)
+
+    discovered = repository.discover_managed_caches(cache_root)
+
+    assert sorted((item.url, item.commits) for item in discovered) == [
+        (source.url, (source.commit,)) for source in sources
+    ]
+    by_url = {item.url: item for item in discovered}
+    assert by_url[sources[0].url].runtime_ready == {sources[0].commit}
+    assert by_url[sources[1].url].runtime_ready == frozenset()
+
+
 def test_cache_paths_are_isolated_by_source_url(fs_root: Path) -> None:
     commit = "d" * 40
 

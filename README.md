@@ -14,6 +14,8 @@ The package installs the reusable `prairielearn_e2e` Python API and a single
 - `pl-e2e-test parallel` runs local shards and merges their results.
 - `pl-e2e-test add-seed` records a failing concrete variant seed.
 - `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
+- `pl-e2e-test instances` shows configured, installed, cached, and local PrairieLearn
+  revisions.
 - `pl-e2e-test version` prints the installed version.
 - `pl-e2e-test help [COMMAND]` prints top-level help, or one command's help.
 
@@ -21,6 +23,7 @@ The package installs the reusable `prairielearn_e2e` Python API and a single
 
 - Python 3.13 or newer
 - Git 2.30 or newer
+- uv 0.9 or newer
 
 The harness depends on pytest, Pyright, Ruff, Chevron, JSON Schema, lxml, NumPy,
 and PrairieLearn. PrairieLearn's Python package is currently consumed from its Git
@@ -217,19 +220,34 @@ jobs:
 ```
 
 The course must provide `.prairielearn/schemas/infoQuestion.json`. The harness checks
-question metadata against that schema and uses the exact PrairieLearn revision
-installed in the uv environment. It stores a bare, partial PrairieLearn repository in
-the platform-standard user cache directory. The first use of a new Git source or
-revision requires network access; later runs reuse that exact revision offline. The
-uv lockfile, rather than the cache, decides which revision is tested.
+question metadata against that schema and resolves the configured PrairieLearn version
+before each run. The default, `latest`, resolves the Git source's remote `HEAD`; a full
+commit, branch, or unambiguous tag can be selected instead. Moving selectors require
+network access and never silently fall back to stale cache state.
+
+The selected revision's Python package and core elements are always used together. The
+harness keeps a blob-filtered bare repository in the platform-standard user cache and
+hydrates only `apps/prairielearn/python` and `apps/prairielearn/elements`. It launches
+the selected Python package through a frozen uv overlay, without changing the course's
+`pyproject.toml`, `uv.lock`, or virtual environment. A previously hydrated exact commit
+can be reused offline when its uv dependencies are also cached.
 
 To use an existing PrairieLearn worktree or bare repository instead, pass
 `--prairielearn-path /path/to/PrairieLearn`. The repository must already contain the
-installed revision. An explicit path is authoritative: the harness does not fetch into
-it or fall back to the managed cache. In either mode, only the pinned revision's Python
-element controllers are archived into the test run's temporary directory. Standard
-cache environment settings such as `XDG_CACHE_HOME` can relocate the managed cache;
-CI systems can persist that directory between runs if desired.
+selected revision. An explicit path is authoritative: the harness resolves selectors
+against its local refs, does not fetch into it, and does not fall back to the managed
+cache. For a local repository, `latest` means its current `HEAD`.
+
+Inspect available revisions without contacting remotes:
+
+```sh
+uv run pl-e2e-test instances
+```
+
+Add `--refresh` to resolve the configured moving selector and verify remote access.
+The table distinguishes fully hydrated runtime revisions from legacy element-only cache
+entries. Standard cache environment settings such as `XDG_CACHE_HOME` can relocate the
+managed cache; CI systems can persist that directory between runs if desired.
 
 ### Harness configuration
 
@@ -237,11 +255,17 @@ Selector settings are read automatically from the course's `pyproject.toml`:
 
 ```toml
 [tool.pl-e2e-test]
+prairielearnVersion = "latest"
 elementSolutionSelectors = ["pl-sketch"]
 nonGradableSelectors = ['pl-sketch[read-only="true"]', 'pl-sketch[read-only="1"]']
 ```
 
-These are the defaults. `elementSolutionSelectors` identifies elements that provide
+These are the defaults. Omitting `prairielearnVersion` is equivalent to `"latest"`.
+Use a full commit for reproducible or offline runs, or a branch/tag when a named moving
+target is intentional. `--prairielearn-version SELECTOR` overrides the TOML value for
+one invocation, and replay commands always print the resolved full commit.
+
+`elementSolutionSelectors` identifies elements that provide
 solutions without a `correct_answers` entry. It only relaxes that entry requirement;
 it does not generate a test submission. `nonGradableSelectors` excludes display-only
 answers from grading checks. Each supplied list replaces its default; omitted settings
@@ -430,6 +454,10 @@ Pass `config=load_config(course_root=course_root)` to `QuestionHarness` to load 
 course's TOML settings, or `config=load_config("settings.toml")` for an explicit file.
 `load_config` and `HarnessConfig` are exported from `prairielearn_e2e`. Omitting
 `config` uses the built-in defaults.
+
+The command-line runner and high-level `run_parallel` API perform version resolution
+and uv bootstrapping. Manually constructed `PrairieLearnBackend` and `QuestionHarness`
+objects continue to use the PrairieLearn package already loaded by their interpreter.
 
 ## Development
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
@@ -66,6 +67,25 @@ def test_report_header_includes_shard_and_exact_replay() -> None:
     assert header is not None
     assert "E2E shard: 2/4" in header.splitlines()
     assert "Replay with: pl-e2e-test --fuzz-seed 12345 --shard 2/4" in header
+
+
+def test_report_header_identifies_runtime_and_replays_exact_commit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+
+    header = pytest_plugin.pytest_report_header(cast(pytest.Config, FakeConfig(None)))
+
+    assert header is not None
+    assert f"PrairieLearn: https://example.test/PrairieLearn.git@{'a' * 40}" in header
+    assert f"--prairielearn-version {'a' * 40}" in header
 
 
 def test_shard_report_requires_sharding() -> None:

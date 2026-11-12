@@ -19,6 +19,20 @@ from prairielearn_e2e.reporting import write_empty_shard_report
 from prairielearn_e2e.sharding import parse_shard
 
 
+@pytest.fixture(autouse=True)
+def _runtime_context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    runtime_root = tmp_path / "pl-runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text(
+        "[project]\nname='prairielearn'\nversion='0.0.0'\n"
+    )
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+
+
 @pytest.mark.parametrize(
     ("command", "arguments", "expected"),
     [

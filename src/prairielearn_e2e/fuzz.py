@@ -7,14 +7,17 @@ import os
 import secrets
 import shlex
 import subprocess
+import sys
 import tomllib
 from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .discovery import variant_seeds
+from .errors import HarnessError
 from .reporting import write_empty_shard_report
 from .runner import run_tests
+from .runtime import active_runtime, bootstrap_command
 from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
@@ -195,6 +198,7 @@ def positive_integer(value: str) -> int:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    raw_arguments = list(sys.argv[1:] if argv is None else argv)
     parser = argparse.ArgumentParser(prog="pl-e2e-test diff", description=__doc__)
     parser.add_argument("--course-root", type=Path)
     parser.add_argument(
@@ -217,6 +221,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--prairielearn-version",
+        help=(
+            "PrairieLearn selector: latest, a full commit, or an unambiguous "
+            "branch/tag (default: tool.pl-e2e-test.prairielearnVersion or latest)"
+        ),
+    )
+    parser.add_argument(
         "--e2ediffignore",
         help=argparse.SUPPRESS,
     )
@@ -232,7 +243,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="PATH",
         help="write a mergeable JSON result blob for this shard",
     )
-    args, pytest_args = parser.parse_known_args(argv)
+    args, pytest_args = parser.parse_known_args(raw_arguments)
     if args.e2ediffignore is not None:
         parser.error(
             "--e2ediffignore has been removed; configure "
@@ -252,6 +263,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
     except (OSError, subprocess.CalledProcessError) as exc:
         parser.error(f"could not find the course Git repository: {exc}")
+
+    try:
+        bootstrap_status = bootstrap_command(
+            ["diff", *raw_arguments],
+            arguments=raw_arguments,
+            course_root=repository_root,
+        )
+    except (HarnessError, OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    if bootstrap_status is not None:
+        return bootstrap_status
 
     try:
         ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
@@ -289,6 +311,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         test_arguments.extend(
             ("--prairielearn-path", os.fspath(args.prairielearn_path))
         )
+    runtime = active_runtime()
+    selected_version = (
+        runtime.identity.commit if runtime is not None else args.prairielearn_version
+    )
+    if selected_version is not None:
+        replay_arguments.extend(("--prairielearn-version", selected_version))
+        test_arguments.extend(("--prairielearn-version", selected_version))
     if shard is not None:
         replay_arguments.extend(("--shard", str(shard)))
         test_arguments.extend(("--shard", str(shard)))

@@ -22,9 +22,10 @@ import pytest
 
 from .discovery import LIFECYCLE_METHODS
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
+from .runtime import PrairieLearnIdentity, current_identity
 from .sharding import Shard
 
-REPORT_SCHEMA_VERSION = 2
+REPORT_SCHEMA_VERSION = 3
 REPORT_GLOB = "*.pl-e2e-report.json"
 
 
@@ -100,6 +101,7 @@ class ShardReportRecorder:
     path: Path
     shard: Shard
     fuzz_seed: int | None
+    prairielearn: PrairieLearnIdentity = field(default_factory=current_identity)
     started_at: str = field(default_factory=_now)
     started_monotonic: float = field(default_factory=time.monotonic)
     full_nodeids: list[str] = field(default_factory=list)
@@ -129,6 +131,7 @@ class ShardReportRecorder:
                 "version": version("pl-e2e-test"),
                 "pytest_version": pytest.__version__,
             },
+            "prairielearn": self.prairielearn.payload(),
             "shard": {"index": self.shard.index, "count": self.shard.count},
             "suite": {
                 "fingerprint": self.fingerprint,
@@ -153,11 +156,23 @@ class ShardReportRecorder:
 
 
 def write_empty_shard_report(
-    path: Path, shard: Shard, *, fuzz_seed: int | None = None
+    path: Path,
+    shard: Shard,
+    *,
+    fuzz_seed: int | None = None,
+    prairielearn: PrairieLearnIdentity | None = None,
 ) -> None:
     """Write a successful report for a diff run that selected no questions."""
 
-    recorder = ShardReportRecorder(path=path, shard=shard, fuzz_seed=fuzz_seed)
+    if prairielearn is None:
+        recorder = ShardReportRecorder(path=path, shard=shard, fuzz_seed=fuzz_seed)
+    else:
+        recorder = ShardReportRecorder(
+            path=path,
+            shard=shard,
+            fuzz_seed=fuzz_seed,
+            prairielearn=prairielearn,
+        )
     recorder.set_collection((), ())
     recorder.write(0)
 
@@ -228,6 +243,24 @@ def _string_list(value: Any, context: str) -> list[str]:
     return values
 
 
+def _prairielearn_identity(value: Any, context: str) -> tuple[str, str, str]:
+    identity = _expect_dict(value, context)
+    url = identity.get("url")
+    selector = identity.get("selector")
+    commit = identity.get("commit")
+    if (
+        not isinstance(url, str)
+        or not url
+        or not isinstance(selector, str)
+        or not selector
+        or not isinstance(commit, str)
+        or len(commit) != 40
+        or any(character not in "0123456789abcdef" for character in commit)
+    ):
+        raise ReportError(f"{context} metadata is invalid")
+    return url, selector, commit
+
+
 def _validate_reports(reports: Sequence[dict[str, Any]]) -> list[str]:
     first = reports[0]
     first_shard = _expect_dict(first.get("shard"), "shard")
@@ -250,6 +283,13 @@ def _validate_reports(reports: Sequence[dict[str, Any]]) -> list[str]:
     ):
         raise ReportError("producer metadata is invalid")
     producer_identity = (producer.get("version"), producer.get("pytest_version"))
+    prairielearn_identity = _prairielearn_identity(
+        first.get("prairielearn"), "prairielearn"
+    )
+    prairielearn_source_revision = (
+        prairielearn_identity[0],
+        prairielearn_identity[2],
+    )
     fuzz_seed = first.get("fuzz_seed")
     if fuzz_seed is not None and (
         isinstance(fuzz_seed, bool) or not isinstance(fuzz_seed, int)
@@ -284,6 +324,14 @@ def _validate_reports(reports: Sequence[dict[str, Any]]) -> list[str]:
             report_producer.get("pytest_version"),
         ) != producer_identity:
             raise ReportError(f"{path}: producer versions do not match")
+        report_prairielearn = _prairielearn_identity(
+            report.get("prairielearn"), f"{path}: prairielearn"
+        )
+        if (
+            report_prairielearn[0],
+            report_prairielearn[2],
+        ) != prairielearn_source_revision:
+            raise ReportError(f"{path}: PrairieLearn revisions do not match")
         if report.get("fuzz_seed") != fuzz_seed:
             raise ReportError(f"{path}: fuzz seed does not match")
 

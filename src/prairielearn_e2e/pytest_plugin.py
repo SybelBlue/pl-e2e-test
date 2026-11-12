@@ -19,6 +19,7 @@ from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
+from .runtime import active_runtime, current_identity
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
@@ -54,6 +55,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         help=(
             "PrairieLearn Git repository containing the installed pinned revision "
             "(default: managed user cache)"
+        ),
+    )
+    group.addoption(
+        "--prairielearn-version",
+        metavar="SELECTOR",
+        help=(
+            "PrairieLearn selector: latest, full commit, or unambiguous branch/tag "
+            "(default: tool.pl-e2e-test.prairielearnVersion or latest)"
         ),
     )
     group.addoption(
@@ -144,7 +153,10 @@ def pytest_configure(config: pytest.Config) -> None:
                 f"unable to replace shard report {report_path}: {exc}"
             ) from exc
         recorder = ShardReportRecorder(
-            path=report_path, shard=cast(Shard, shard), fuzz_seed=fuzz_seed
+            path=report_path,
+            shard=cast(Shard, shard),
+            fuzz_seed=fuzz_seed,
+            prairielearn=current_identity(_course_root(config)),
         )
         recorder.expected_error_audit = expected_error_audit
         config.stash[_REPORTER_KEY] = recorder
@@ -162,6 +174,13 @@ def pytest_report_header(config: pytest.Config) -> str | None:
         return None
 
     lines: list[str] = []
+    runtime = active_runtime()
+    if runtime is not None:
+        lines.append(
+            "PrairieLearn: "
+            f"{runtime.identity.url}@{runtime.identity.commit} "
+            f"(selector {runtime.identity.selector!r})"
+        )
     if shard is not None:
         lines.append(f"E2E shard: {shard}")
     if paths:
@@ -175,6 +194,8 @@ def pytest_report_header(config: pytest.Config) -> str | None:
             lines.append(seed_list)
         elif fuzz_seeds:
             replay = f"{replay_command} --fuzz-seed {fuzz_seed}"
+            if runtime is not None:
+                replay += f" --prairielearn-version {runtime.identity.commit}"
             if prairielearn_path is not None:
                 replay += f" --prairielearn-path {shlex.quote(prairielearn_path)}"
             config_path = cast(str | None, config.getoption("e2e_config"))
@@ -393,6 +414,13 @@ def pytest_unconfigure(config: pytest.Config) -> None:
 def prairielearn_backend(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> PrairieLearnBackend:
+    runtime = active_runtime()
+    if runtime is not None:
+        return PrairieLearnBackend(
+            course_root=_course_root(request.config),
+            core_elements_path=runtime.elements_path,
+            commit=runtime.identity.commit,
+        )
     clone = cast(str | None, request.config.getoption("prairielearn_path"))
     return PrairieLearnBackend.from_environment(
         _course_root(request.config),
