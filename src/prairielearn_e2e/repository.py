@@ -337,7 +337,7 @@ class PrairieLearnRepository:
             archive = self._git.archive_elements(
                 repository,
                 self.source.commit,
-                allow_lazy_fetch=managed_cache,
+                allow_lazy_fetch=True,
             )
         except _GitError as exc:
             if not managed_cache:
@@ -372,7 +372,7 @@ class PrairieLearnRepository:
             archive = self._git.archive_runtime(
                 repository,
                 self.source.commit,
-                allow_lazy_fetch=managed_cache,
+                allow_lazy_fetch=True,
             )
         except _GitError as exc:
             if not managed_cache:
