@@ -57,7 +57,7 @@ Commands:
   diff        fuzz questions changed between two Git refs
   add-seed    record a concrete regression seed for a question
   reports     merge parallel shard reports into one terminal/JUnit report
-  instances   show configured, installed, cached, and local PrairieLearn revisions
+  instances   show PrairieLearn revisions or clear the managed instance cache
   version     show the installed pl-e2e-test version
   help        show this message, or `pl-e2e-test help COMMAND` for one command
 """

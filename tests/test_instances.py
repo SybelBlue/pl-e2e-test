@@ -98,6 +98,33 @@ def test_instances_refresh_resolves_moving_selector(
     assert "runtime ready" in inventory.getvalue()
 
 
+def test_instances_clear_cache_is_a_standalone_action(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    cache_root = tmp_path / "cache" / "prairielearn"
+    calls: list[None] = []
+
+    def clear() -> Path:
+        calls.append(None)
+        return cache_root
+
+    monkeypatch.setattr(instances, "clear_managed_cache", clear)
+    monkeypatch.setattr(
+        instances,
+        "load_config",
+        lambda *args, **kwargs: pytest.fail(
+            "clearing the cache must not require course configuration"
+        ),
+    )
+
+    assert instances.main(["--clear-cache"]) == 0
+
+    assert calls == [None]
+    rendered = inventory.getvalue()
+    assert "Cleared PrairieLearn instance cache" in rendered
+    assert str(cache_root) in rendered
+
+
 def test_instances_rejects_refresh_with_a_local_override(
     monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
 ) -> None:

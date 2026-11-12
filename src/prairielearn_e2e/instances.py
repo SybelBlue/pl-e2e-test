@@ -1,4 +1,4 @@
-"""Show PrairieLearn sources and revisions available to pl-e2e-test."""
+"""Show or clear PrairieLearn sources and revisions available to pl-e2e-test."""
 
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from .errors import HarnessError
 from .repository import (
     PrairieLearnRepository,
     PrairieLearnSource,
+    clear_managed_cache,
     discover_managed_caches,
     installed_prairielearn_source,
 )
@@ -42,6 +43,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--prairielearn-path", type=Path)
     parser.add_argument("--prairielearn-version")
     parser.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="remove all cached PrairieLearn instances and exit",
+    )
+    parser.add_argument(
         "--refresh",
         action="store_true",
         help="resolve the configured moving selector against its Git remote",
@@ -49,6 +55,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.refresh and args.prairielearn_path is not None:
         parser.error("--refresh cannot be used with --prairielearn-path")
+    if args.clear_cache:
+        try:
+            cache_root = clear_managed_cache()
+        except (HarnessError, OSError) as exc:
+            parser.error(str(exc))
+        Console().print(f"Cleared PrairieLearn instance cache at {cache_root}")
+        return 0
     root = args.course_root.resolve()
 
     try:

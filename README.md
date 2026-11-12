@@ -15,7 +15,7 @@ The package installs the reusable `prairielearn_e2e` Python API and a single
 - `pl-e2e-test add-seed` records a failing concrete variant seed.
 - `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
 - `pl-e2e-test instances` shows configured, installed, cached, and local PrairieLearn
-  revisions.
+  revisions, or clears the managed instance cache.
 - `pl-e2e-test version` prints the installed version.
 - `pl-e2e-test help [COMMAND]` prints top-level help, or one command's help.
 
@@ -248,6 +248,14 @@ Add `--refresh` to resolve the configured moving selector and verify remote acce
 The table distinguishes fully hydrated runtime revisions from legacy element-only cache
 entries. Standard cache environment settings such as `XDG_CACHE_HOME` can relocate the
 managed cache; CI systems can persist that directory between runs if desired.
+
+Remove all managed bare repositories and hydrated runtime revisions with:
+
+```sh
+uv run pl-e2e-test instances --clear-cache
+```
+
+The next test run fetches and hydrates its selected PrairieLearn revision again.
 
 ### Harness configuration
 

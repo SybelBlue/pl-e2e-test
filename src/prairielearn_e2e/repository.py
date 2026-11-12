@@ -148,6 +148,19 @@ def _cache_path(url: str, root: Path) -> Path:
     return root / f"{source_key}.git"
 
 
+def clear_managed_cache(cache_root: Path | None = None) -> Path:
+    """Remove every managed PrairieLearn repository and hydrated runtime."""
+
+    root = cache_root or _default_cache_root()
+    try:
+        shutil.rmtree(root)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        raise HarnessError(f"Unable to clear PrairieLearn cache {root}: {exc}") from exc
+    return root
+
+
 def _runtime_ready_commits(path: Path) -> frozenset[str]:
     if not path.is_dir():
         return frozenset()

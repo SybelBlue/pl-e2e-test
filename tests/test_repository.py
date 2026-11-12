@@ -366,6 +366,23 @@ def test_cache_discovery_warns_and_skips_invalid_entries(
     assert [item.url for item in discovered] == [source.url]
 
 
+def test_clear_managed_cache_removes_repositories_and_runtimes(
+    tmp_path: Path,
+) -> None:
+    cache_root = tmp_path / "cache"
+    repository_cache = cache_root / "source.git"
+    runtime_cache = cache_root / "runtimes" / "source" / ("a" * 40)
+    repository_cache.mkdir(parents=True)
+    runtime_cache.mkdir(parents=True)
+    (repository_cache / "config").write_text("cached", encoding="utf-8")
+    (runtime_cache / "pyproject.toml").write_text("cached", encoding="utf-8")
+
+    assert repository.clear_managed_cache(cache_root) == cache_root
+
+    assert not cache_root.exists()
+    assert repository.clear_managed_cache(cache_root) == cache_root
+
+
 def test_cache_paths_are_isolated_by_source_url(fs_root: Path) -> None:
     commit = "d" * 40
 
