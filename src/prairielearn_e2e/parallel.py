@@ -100,13 +100,16 @@ def run_parallel(
         raise ValueError("shard_count must be a positive integer")
     forwarded, seed = _arguments(arguments, command)
     root = Path(course_root or Path.cwd()).resolve()
+    output_path = None if junitxml is None else Path(junitxml)
+    if output_path is not None and not output_path.is_absolute():
+        output_path = root / output_path
     bootstrap_arguments = [
         "parallel",
         "--shard-count",
         str(shard_count),
     ]
-    if junitxml is not None:
-        bootstrap_arguments.extend(("--junitxml", os.fspath(junitxml)))
+    if output_path is not None:
+        bootstrap_arguments.extend(("--junitxml", os.fspath(output_path)))
     bootstrap_arguments.extend((command, "--", *forwarded))
     bootstrap_status = bootstrap_command(
         bootstrap_arguments,
@@ -217,9 +220,7 @@ def run_parallel(
                     console.print(Text.from_ansi(child.stdout.read().rstrip()))
                 if stderr:
                     console.print(Text.from_ansi(stderr.rstrip()))
-        output = (
-            directory / "results.xml" if junitxml is None else root / Path(junitxml)
-        )
+        output = directory / "results.xml" if output_path is None else output_path
         try:
             status = merge_reports([child.report for child in children], output)
         except (OSError, ReportError) as exc:

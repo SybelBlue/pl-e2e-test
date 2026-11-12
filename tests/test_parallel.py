@@ -198,6 +198,37 @@ def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
+def test_bootstrap_resolves_junit_path_against_course_root(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[list[str], list[str], Path]] = []
+
+    def bootstrap(
+        command: Sequence[str], *, arguments: Sequence[str], course_root: Path
+    ) -> int:
+        calls.append((list(command), list(arguments), course_root))
+        return 7
+
+    monkeypatch.setattr(parallel, "bootstrap_command", bootstrap)
+
+    assert run_parallel([], course_root=tmp_path, junitxml="out.xml") == 7
+    assert calls == [
+        (
+            [
+                "parallel",
+                "--shard-count",
+                "6",
+                "--junitxml",
+                str(tmp_path / "out.xml"),
+                "run",
+                "--",
+            ],
+            [],
+            tmp_path,
+        )
+    ]
+
+
 def test_real_processes_overlap_and_cleanup_on_interrupt(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
