@@ -6,6 +6,7 @@ import os
 import subprocess
 import sys
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as distribution_version
 from pathlib import Path
 from typing import Annotated, Literal, cast
@@ -241,6 +242,10 @@ def diff(
             shard_report=shard_report,
             context=_ctx,
         )
+    except PackageNotFoundError as exc:
+        raise CliUsageError(
+            f"unable to identify PrairieLearn for shard report: {exc}"
+        ) from exc
     except (HarnessError, OSError, TypeError, ValueError) as exc:
         raise CliUsageError(str(exc)) from exc
 

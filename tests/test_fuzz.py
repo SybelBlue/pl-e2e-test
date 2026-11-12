@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
@@ -575,6 +576,41 @@ def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
         == 2
     )
     assert "no Git source" in capsys.readouterr().err
+
+
+def test_empty_sharded_diff_reports_missing_distribution_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    def fail_identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        raise PackageNotFoundError("prairielearn")
+
+    monkeypatch.setattr(fuzz, "resolve_identity", fail_identity)
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+        == 2
+    )
+    error = capsys.readouterr().err
+    assert "unable to identify PrairieLearn for shard report" in error
+    assert "No package metadata was found for prairielearn" in error
+    assert "Traceback" not in error
 
 
 def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
