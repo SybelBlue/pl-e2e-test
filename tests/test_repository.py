@@ -195,7 +195,21 @@ def test_persistent_runtime_reuse_ignores_read_only_bookkeeping(
         repository.PrairieLearnRepository, "_prune_stale_runtimes", unavailable
     )
 
-    assert managed.materialize_runtime() == first
+    class ReadOnlyLock:
+        def __enter__(self) -> None:
+            raise PermissionError("read-only cache")
+
+        def __exit__(self, *args: object) -> None:
+            del args
+
+    read_only = repository.PrairieLearnRepository(
+        source,
+        cache_root=fs_root / "cache",
+        _git=git_backend,
+        _lock_factory=lambda path, timeout: ReadOnlyLock(),
+    )
+
+    assert read_only.materialize_runtime() == first
     assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
 
 

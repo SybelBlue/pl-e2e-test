@@ -322,6 +322,10 @@ class PrairieLearnRepository:
                 f"PrairieLearn runtime cache {destination}"
             ) from exc
         except OSError as exc:
+            cached = self._runtime_at(destination)
+            if cached is not None:
+                self._maintain_runtime_cache(destination)
+                return cached
             raise HarnessError(
                 f"Unable to materialize PrairieLearn runtime cache {destination}: {exc}"
             ) from exc
