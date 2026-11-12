@@ -150,6 +150,40 @@ def test_managed_cache_materializes_selective_runtime_and_marks_it_ready(
     assert git_backend.archive_lazy_fetches == [(True, True), (True, True)]
 
 
+def test_persistent_runtime_is_materialized_once_at_a_stable_path(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "b" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    first = managed.materialize_runtime()
+    second = managed.materialize_runtime()
+
+    assert first == second
+    assert first.python_path == managed.runtime_path / "python"
+    assert first.elements_path == managed.runtime_path / "elements"
+    assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
+
+
+def test_persistent_runtime_reuses_an_explicit_local_source(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/fork.git", "c" * 40)
+    selected = fs_root / "worktree"
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.create_repository(selected, source.url, (source.commit,), bare=False)
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    first = managed.materialize_runtime(clone_path=selected)
+    second = managed.materialize_runtime(clone_path=selected)
+
+    assert first == second
+    assert first.python_path == managed.runtime_path / "python"
+    assert git_backend.runtime_archives == [(selected, source.commit)]
+    assert git_backend.fetches == []
+
+
 @pytest.mark.parametrize(
     "metadata",
     [

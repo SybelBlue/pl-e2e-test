@@ -154,12 +154,14 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
             self.source = source
 
         def materialize_runtime(
-            self, destination: Path, clone_path: Path | None = None
+            self, destination: Path | None = None, clone_path: Path | None = None
         ) -> MaterializedRuntime:
             assert clone_path is None
+            assert destination is None
+            destination = tmp_path / "runtime"
             python_path = destination / "python"
             elements_path = destination / "elements"
-            python_path.mkdir()
+            python_path.mkdir(parents=True)
             elements_path.mkdir()
             (python_path / "pyproject.toml").write_text(
                 "[project]\nname='prairielearn'\nversion='0.0.0'\n"
@@ -198,6 +200,7 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
         "questions",
     ]
     assert kwargs["env"]["PL_E2E_RUNTIME_COMMIT"] == "a" * 40
+    assert kwargs["env"]["PL_E2E_RUNTIME_ROOT"] == str(tmp_path / "runtime")
     assert kwargs["cwd"] == tmp_path
 
 
@@ -219,11 +222,13 @@ def test_bootstrap_absolutizes_paths_before_changing_working_directory(
             self.source = source
 
         def materialize_runtime(
-            self, destination: Path, clone_path: Path | None = None
+            self, destination: Path | None = None, clone_path: Path | None = None
         ) -> MaterializedRuntime:
+            assert destination is None
+            destination = tmp_path / "runtime"
             python_path = destination / "python"
             elements_path = destination / "elements"
-            python_path.mkdir()
+            python_path.mkdir(parents=True)
             elements_path.mkdir()
             (python_path / "pyproject.toml").write_text("[project]\n")
             return MaterializedRuntime(python_path, elements_path)
@@ -285,11 +290,13 @@ def test_bootstrap_translates_child_signals_to_shell_statuses(
             self.source = source
 
         def materialize_runtime(
-            self, destination: Path, clone_path: Path | None = None
+            self, destination: Path | None = None, clone_path: Path | None = None
         ) -> MaterializedRuntime:
+            assert destination is None
+            destination = tmp_path / "runtime"
             python_path = destination / "python"
             elements_path = destination / "elements"
-            python_path.mkdir()
+            python_path.mkdir(parents=True)
             elements_path.mkdir()
             return MaterializedRuntime(python_path, elements_path)
 
@@ -320,11 +327,13 @@ def test_bootstrap_returns_130_on_keyboard_interrupt(
             self.source = source
 
         def materialize_runtime(
-            self, destination: Path, clone_path: Path | None = None
+            self, destination: Path | None = None, clone_path: Path | None = None
         ) -> MaterializedRuntime:
+            assert destination is None
+            destination = tmp_path / "runtime"
             python_path = destination / "python"
             elements_path = destination / "elements"
-            python_path.mkdir()
+            python_path.mkdir(parents=True)
             elements_path.mkdir()
             return MaterializedRuntime(python_path, elements_path)
 

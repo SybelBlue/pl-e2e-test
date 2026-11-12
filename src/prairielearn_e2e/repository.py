@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import tarfile
 import tempfile
 import tomllib
@@ -160,6 +161,14 @@ class PrairieLearnRepository:
         return root / f"{source_key}.git"
 
     @property
+    def runtime_path(self) -> Path:
+        """Return the stable extracted-runtime path for this exact source revision."""
+
+        source_key = hashlib.sha256(self.source.url.encode()).hexdigest()
+        root = self.cache_root or _default_cache_root()
+        return root / "runtimes" / source_key / self.source.commit.lower()
+
+    @property
     def runtime_metadata_path(self) -> Path:
         return self.cache_path.with_suffix(".runtime.json")
 
@@ -197,10 +206,12 @@ class PrairieLearnRepository:
             ) from exc
 
     def materialize_runtime(
-        self, destination: Path, clone_path: str | Path | None = None
+        self, destination: Path | None = None, clone_path: str | Path | None = None
     ) -> MaterializedRuntime:
         """Materialize only PrairieLearn's Python package and core elements."""
 
+        if destination is None:
+            return self._materialize_persistent_runtime(clone_path)
         if clone_path is not None:
             repository = Path(clone_path).resolve()
             self._validate_override(repository)
@@ -228,6 +239,48 @@ class PrairieLearnRepository:
                 f"{self.source.commit} from {self.source.url}: {exc}. Supply "
                 "--prairielearn-path to use another Git repository"
             ) from exc
+
+    def _materialize_persistent_runtime(
+        self, clone_path: str | Path | None
+    ) -> MaterializedRuntime:
+        destination = self.runtime_path
+        lock_path = destination.with_name(f"{destination.name}.lock")
+        try:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
+                cached = self._runtime_at(destination)
+                if cached is not None:
+                    return cached
+                with tempfile.TemporaryDirectory(
+                    prefix=f".{destination.name}-", dir=destination.parent
+                ) as temporary_directory:
+                    temporary = Path(temporary_directory) / "runtime"
+                    self.materialize_runtime(temporary, clone_path)
+                    if destination.is_symlink() or destination.is_file():
+                        destination.unlink()
+                    elif destination.exists():
+                        shutil.rmtree(destination)
+                    temporary.rename(destination)
+                runtime = self._runtime_at(destination)
+                assert runtime is not None
+                return runtime
+        except Timeout as exc:
+            raise HarnessError(
+                f"Timed out after {_CACHE_LOCK_TIMEOUT_SECONDS} seconds waiting for "
+                f"PrairieLearn runtime cache {destination}"
+            ) from exc
+        except OSError as exc:
+            raise HarnessError(
+                f"Unable to materialize PrairieLearn runtime cache {destination}: {exc}"
+            ) from exc
+
+    @staticmethod
+    def _runtime_at(destination: Path) -> MaterializedRuntime | None:
+        python_path = destination / "python"
+        elements_path = destination / "elements"
+        if not (python_path / "pyproject.toml").is_file() or not elements_path.is_dir():
+            return None
+        return MaterializedRuntime(python_path=python_path, elements_path=elements_path)
 
     def materialize_clone(self, clone_path: str | Path, destination: Path) -> Path:
         """Materialize elements from an authoritative user-supplied repository."""

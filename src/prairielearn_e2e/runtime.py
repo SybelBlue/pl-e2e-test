@@ -7,7 +7,6 @@ import os
 import re
 import shutil
 import subprocess
-import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -315,41 +314,40 @@ def bootstrap_command(
     if uv is None:
         raise HarnessError("Required command not found: uv")
 
-    with tempfile.TemporaryDirectory(prefix="pl-e2e-runtime-") as temporary:
-        runtime = PrairieLearnRepository(source).materialize_runtime(
-            Path(temporary), options.prairielearn_path
+    runtime = PrairieLearnRepository(source).materialize_runtime(
+        clone_path=options.prairielearn_path
+    )
+    environment = {
+        **os.environ,
+        _RUNTIME_ROOT_ENV: str(runtime.python_path.parent.resolve()),
+        _RUNTIME_URL_ENV: identity.url,
+        _RUNTIME_SELECTOR_ENV: identity.selector,
+        _RUNTIME_COMMIT_ENV: identity.commit,
+    }
+    project_root = _uv_project_root(options.course_root)
+    try:
+        result = subprocess.run(
+            [
+                uv,
+                "run",
+                "--project",
+                str(project_root),
+                "--frozen",
+                "--with",
+                str(runtime.python_path),
+                "python",
+                "-m",
+                "prairielearn_e2e",
+                *_absolute_forwarded_paths(command, base=caller_cwd),
+            ],
+            cwd=options.course_root,
+            env=environment,
+            check=False,
         )
-        environment = {
-            **os.environ,
-            _RUNTIME_ROOT_ENV: str(Path(temporary).resolve()),
-            _RUNTIME_URL_ENV: identity.url,
-            _RUNTIME_SELECTOR_ENV: identity.selector,
-            _RUNTIME_COMMIT_ENV: identity.commit,
-        }
-        project_root = _uv_project_root(options.course_root)
-        try:
-            result = subprocess.run(
-                [
-                    uv,
-                    "run",
-                    "--project",
-                    str(project_root),
-                    "--frozen",
-                    "--with",
-                    str(runtime.python_path),
-                    "python",
-                    "-m",
-                    "prairielearn_e2e",
-                    *_absolute_forwarded_paths(command, base=caller_cwd),
-                ],
-                cwd=options.course_root,
-                env=environment,
-                check=False,
-            )
-        except KeyboardInterrupt:
-            return 130
-        except OSError as exc:
-            raise HarnessError(f"Unable to launch PrairieLearn runtime: {exc}") from exc
+    except KeyboardInterrupt:
+        return 130
+    except OSError as exc:
+        raise HarnessError(f"Unable to launch PrairieLearn runtime: {exc}") from exc
     return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
