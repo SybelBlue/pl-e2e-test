@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
@@ -183,6 +185,27 @@ def test_persistent_runtime_reuses_an_explicit_local_source(
     assert git_backend.runtime_archives == [(selected, source.commit)]
     assert git_backend.archive_lazy_fetches == [(True, False)]
     assert git_backend.fetches == []
+
+
+def test_persistent_runtime_prunes_stale_revisions(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "d" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    stale = managed.runtime_path.parent / ("e" * 40)
+    recent = managed.runtime_path.parent / ("f" * 40)
+    for path in (stale, recent):
+        (path / "python").mkdir(parents=True)
+        (path / "python/pyproject.toml").write_text("[project]\n")
+        (path / "elements").mkdir()
+    old = time.time() - repository._RUNTIME_CACHE_MAX_AGE_SECONDS - 1
+    os.utime(stale, (old, old))
+
+    managed.materialize_runtime()
+
+    assert not stale.exists()
+    assert recent.is_dir()
 
 
 @pytest.mark.parametrize(

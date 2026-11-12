@@ -89,6 +89,24 @@ def test_report_header_identifies_runtime_and_replays_exact_commit(
     assert f"--prairielearn-version {'a' * 40}" in header
 
 
+def test_active_runtime_elements_are_isolated_per_test_session(tmp_path: Path) -> None:
+    runtime_root = tmp_path / "runtime"
+    source = runtime_root / "elements/pl-example"
+    source.mkdir(parents=True)
+    (source / "info.json").write_text("{}")
+    first_root = tmp_path / "first"
+    second_root = tmp_path / "second"
+    first_root.mkdir()
+    second_root.mkdir()
+
+    first = pytest_plugin._isolated_runtime_elements(runtime_root, first_root)
+    (first / "pl-example/scratch.txt").write_text("state")
+    second = pytest_plugin._isolated_runtime_elements(runtime_root, second_root)
+
+    assert not (runtime_root / "elements/pl-example/scratch.txt").exists()
+    assert not (second / "pl-example/scratch.txt").exists()
+
+
 def test_shard_report_requires_sharding() -> None:
     config = FakeConfig(None)
     config.options["fuzz_seeds"] = False

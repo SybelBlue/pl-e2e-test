@@ -9,6 +9,7 @@ import os
 import shutil
 import tarfile
 import tempfile
+import time
 import tomllib
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -31,6 +32,7 @@ from ._git import (
 from .errors import HarnessError
 
 _CACHE_LOCK_TIMEOUT_SECONDS = 120
+_RUNTIME_CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
 _Result = TypeVar("_Result")
 
@@ -266,6 +268,8 @@ class PrairieLearnRepository:
             with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
                 cached = self._runtime_at(destination)
                 if cached is not None:
+                    os.utime(destination)
+                    self._prune_stale_runtimes(destination)
                     return cached
                 with tempfile.TemporaryDirectory(
                     prefix=f".{destination.name}-", dir=destination.parent
@@ -279,6 +283,7 @@ class PrairieLearnRepository:
                     temporary.rename(destination)
                 runtime = self._runtime_at(destination)
                 assert runtime is not None
+                self._prune_stale_runtimes(destination)
                 return runtime
         except Timeout as exc:
             raise HarnessError(
@@ -289,6 +294,27 @@ class PrairieLearnRepository:
             raise HarnessError(
                 f"Unable to materialize PrairieLearn runtime cache {destination}: {exc}"
             ) from exc
+
+    def _prune_stale_runtimes(self, current: Path) -> None:
+        cutoff = time.time() - _RUNTIME_CACHE_MAX_AGE_SECONDS
+        for candidate in current.parent.iterdir():
+            try:
+                should_prune = (
+                    candidate != current
+                    and not candidate.name.startswith(".")
+                    and candidate.is_dir()
+                    and candidate.stat().st_mtime < cutoff
+                )
+            except OSError:
+                continue
+            if not should_prune:
+                continue
+            lock_path = candidate.with_name(f"{candidate.name}.lock")
+            try:
+                with self._lock_factory(lock_path, 0):
+                    shutil.rmtree(candidate)
+            except (OSError, Timeout):
+                continue
 
     @staticmethod
     def _runtime_at(destination: Path) -> MaterializedRuntime | None:

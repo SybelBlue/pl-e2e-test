@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import secrets
 import shlex
+import shutil
 import sys
 import time
 import warnings
@@ -431,15 +432,24 @@ def pytest_unconfigure(config: pytest.Config) -> None:
         _active_recorder = None
 
 
+def _isolated_runtime_elements(runtime_root: Path, destination: Path) -> Path:
+    elements = destination / "elements"
+    shutil.copytree(runtime_root / "elements", elements)
+    return elements
+
+
 @pytest.fixture(scope="session")
 def prairielearn_backend(
     request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory
 ) -> PrairieLearnBackend:
     runtime = active_runtime()
     if runtime is not None:
+        elements = _isolated_runtime_elements(
+            runtime.root, tmp_path_factory.mktemp("prairielearn-runtime")
+        )
         return PrairieLearnBackend(
             course_root=_course_root(request.config),
-            core_elements_path=runtime.elements_path,
+            core_elements_path=elements,
             commit=runtime.identity.commit,
         )
     clone = cast(str | None, request.config.getoption("prairielearn_path"))
