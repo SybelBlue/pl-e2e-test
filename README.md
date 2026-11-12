@@ -436,7 +436,7 @@ course's TOML settings, or `config=load_config("settings.toml")` for an explicit
 This project uses uv 0.9 or newer:
 
 ```sh
-uv sync
+make install
 make test
 make format
 make smoke-dist
@@ -448,44 +448,36 @@ into an isolated target, and imports it using the locked development dependencie
 
 ## Publishing
 
-There are three supported publishing paths. Choose one for a release; do not run the
-local and GitHub paths for the same version because PyPI versions are immutable.
-
-### GitHub-hosted trusted publishing
-
 Configure the PyPI project to trust the `publish.yml` workflow in the GitHub `pypi`
-environment. From a clean branch, run:
+environment. Releases must start from a clean `main` that is synchronized with
+`origin/main`, with `gh` authenticated and the publishing workflow available. To bump
+the current version, run one of:
 
 ```sh
-make publish-version VERSION=0.2.0
+make publish patch
+make publish minor
+make publish major
 ```
 
-This installs Python 3.13, performs the same locked dependency sync used in CI, runs
-the full checks, updates `pyproject.toml` and `uv.lock`, builds and smoke-tests the
-distributions, creates a release commit and annotated `v0.2.0` tag, and atomically
-pushes the branch and tag. The tag starts the workflow on `ubuntu-latest`; the workflow
-rechecks the tag/version match, tests, builds, generates attestations, and publishes
-with PyPI trusted-publishing OIDC credentials. Use `REMOTE=name` for a different Git
-remote.
-
-If an unpushed commit already contains the requested version, use the guarded bypass:
+If the synchronized commit already contains the intended, not-yet-tagged version, use:
 
 ```sh
-make publish-version VERSION=0.2.0 ALLOW_PREBUMPED_VERSION=1
+make publish current
 ```
 
-### Direct local publishing
-
-To publish the version already present in `pyproject.toml` directly from this machine,
-configure a uv-supported PyPI credential such as `UV_PUBLISH_TOKEN`, then run:
+The release command runs the shared `make release-check` gate, updates
+`pyproject.toml` and `uv.lock` when needed, creates a release commit and annotated tag,
+atomically pushes `main` and the tag, and watches the trusted-publishing workflow to
+completion. Preview the full process without changing files, refs, remotes, or workflows
+with:
 
 ```sh
-make publish-local
+make publish patch DRY_RUN=1
 ```
 
-This runs all checks, builds and smoke-tests the current wheel and source archive, and
-passes only those two version-matched files to `uv publish`. It does not create a Git
-commit or tag.
+If the release tag exists but trusted publishing needs to be dispatched again, run
+`make publish-pypi`. This validates that the tag matches the current version and is
+reachable from `origin/main`, then dispatches and watches a new workflow run.
 
 ### Local self-hosted GitHub runner
 
@@ -494,11 +486,11 @@ inside Docker. The container has no host mounts and does not receive the Docker 
 Authenticate `gh` with repository administration permission, then run:
 
 ```sh
-make runner-start
-make publish-self-hosted RELEASE_TAG=v0.2.0
+make publish-self-hosted
 ```
 
-The tag must already exist. This dispatches `publish.yml` from `main` with the
-`self-hosted` runner choice. `make runner-ensure` starts Docker Desktop on macOS when
-needed and repairs the runner before dispatch. Other lifecycle commands are
-`runner-status`, `runner-stop`, `runner-remove`, `runner-logs`, and `clean-runner`.
+The current version's tag must already exist. This ensures the local runner is online,
+dispatches `publish.yml` from `main` with the `self-hosted` runner choice, and watches
+the run. `make runner-ensure` starts Docker Desktop on macOS when needed and repairs the
+runner before dispatch. Other lifecycle commands are `runner-status`, `runner-stop`,
+`runner-remove`, `runner-logs`, and `clean-runner`.
