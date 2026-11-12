@@ -414,8 +414,8 @@ class PrairieLearnRepository:
         if not has_commit:
             raise HarnessError(
                 f"{repository}: --prairielearn-path does not contain selected "
-                f"PrairieLearn revision {self.source.commit}; the supplied repository "
-                "is authoritative and will not be fetched"
+                f"PrairieLearn revision {self.source.commit}; fetch that revision into "
+                "the supplied repository and retry"
             )
 
     def _validate_managed_cache(self, repository: Path) -> None:
@@ -456,12 +456,12 @@ class PrairieLearnRepository:
             return
         self._validate_managed_cache(repository)
         try:
-            has_commit = self._git.has_commit(repository, self.source.commit)
+            cached_commits = self._git.cached_commits(repository)
         except _GitError as exc:
             raise HarnessError(
                 f"Unable to inspect managed PrairieLearn cache {repository}: {exc}"
             ) from exc
-        if not has_commit:
+        if self.source.commit not in cached_commits:
             self._fetch_commit(repository)
 
     def _archive_elements(
@@ -515,11 +515,7 @@ class PrairieLearnRepository:
                 if include_python
                 else self._git.archive_elements
             )
-            return archive_method(
-                repository,
-                self.source.commit,
-                allow_lazy_fetch=managed_cache,
-            )
+            return archive_method(repository, self.source.commit)
         except _GitError as exc:
             if not managed_cache:
                 raise HarnessError(

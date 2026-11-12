@@ -26,7 +26,6 @@ class _StubGitBackend:
     fetches: list[tuple[Path, str]] = field(default_factory=list)
     archives: list[tuple[Path, str]] = field(default_factory=list)
     runtime_archives: list[tuple[Path, str]] = field(default_factory=list)
-    archive_lazy_fetches: list[tuple[bool, bool]] = field(default_factory=list)
     archive_delay: float = 0
     maximum_active_archives: int = 0
     _active_archives: int = 0
@@ -81,16 +80,10 @@ class _StubGitBackend:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    def archive_elements(
-        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
-    ) -> bytes:
-        self.archive_lazy_fetches.append((False, allow_lazy_fetch))
+    def archive_elements(self, repository: Path, commit: str) -> bytes:
         return self._archive_registered(repository, commit, runtime=False)
 
-    def archive_runtime(
-        self, repository: Path, commit: str, *, allow_lazy_fetch: bool
-    ) -> bytes:
-        self.archive_lazy_fetches.append((True, allow_lazy_fetch))
+    def archive_runtime(self, repository: Path, commit: str) -> bytes:
         return self._archive_registered(repository, commit, runtime=True)
 
     def _archive_registered(

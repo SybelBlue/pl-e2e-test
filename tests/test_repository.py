@@ -150,7 +150,6 @@ def test_managed_cache_materializes_selective_runtime(
     ]
     assert git_backend.archives == []
     assert len(git_backend.fetches) == 1
-    assert git_backend.archive_lazy_fetches == [(True, True), (True, True)]
 
 
 def test_persistent_runtime_is_materialized_once_at_a_stable_path(
@@ -234,7 +233,6 @@ def test_persistent_runtime_reuses_an_explicit_local_source(
     assert first == second
     assert first.python_path == managed.runtime_path / "python"
     assert git_backend.runtime_archives == [(selected, source.commit)]
-    assert git_backend.archive_lazy_fetches == [(True, False)]
     assert git_backend.fetches == []
     assert repository._runtime_ready_commits(managed.runtime_path.parent) == {
         source.commit
@@ -275,7 +273,6 @@ def test_local_runtime_override_never_fetches_or_marks_managed_cache(
 
     assert runtime.elements_path.is_dir()
     assert git_backend.fetches == []
-    assert git_backend.archive_lazy_fetches == [(True, False)]
     assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
 
 
@@ -546,7 +543,6 @@ def test_explicit_repository_accepts_worktrees_and_bare_repositories(
 
     assert (elements / "pl-example/info.json").is_file()
     assert git_backend.fetches == []
-    assert git_backend.archive_lazy_fetches == [(False, False)]
 
 
 def test_explicit_repository_missing_commit_fails_without_fetch(
@@ -557,7 +553,7 @@ def test_explicit_repository_missing_commit_fails_without_fetch(
     git_backend.create_repository(selected, source.url, bare=False)
     managed = fake_repository(source, git_backend, fs_root / "cache")
 
-    with pytest.raises(HarnessError, match="authoritative and will not be fetched"):
+    with pytest.raises(HarnessError, match="fetch that revision"):
         managed.materialize_clone(selected, fs_root / "elements")
 
     assert git_backend.fetches == []

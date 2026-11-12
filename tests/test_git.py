@@ -45,12 +45,36 @@ def test_subprocess_backend_manages_exact_revision(tmp_path: Path) -> None:
     assert backend.is_repository(repository)
     assert backend.is_bare_repository(repository)
     assert backend.origin_url(repository) == str(upstream)
-    assert not backend.has_commit(repository, commit)
+    assert backend.cached_commits(repository) == ()
 
     backend.fetch_commit(repository, commit)
 
+    assert backend.cached_commits(repository) == (commit,)
     assert backend.has_commit(repository, commit)
-    archive = backend.archive_elements(repository, commit, allow_lazy_fetch=True)
+    archive = backend.archive_elements(repository, commit)
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
+        assert "elements/pl-example/info.json" in contents.getnames()
+
+
+def test_subprocess_backend_hydrates_partial_clone_archives(tmp_path: Path) -> None:
+    upstream, commit = create_upstream(tmp_path)
+    git(upstream, "config", "uploadpack.allowFilter", "true")
+    partial = tmp_path / "partial"
+    subprocess.run(
+        [
+            "git",
+            "clone",
+            "--quiet",
+            "--filter=blob:none",
+            "--no-checkout",
+            upstream.as_uri(),
+            str(partial),
+        ],
+        check=True,
+    )
+
+    archive = _SubprocessGitBackend().archive_elements(partial, commit)
+
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
         assert "elements/pl-example/info.json" in contents.getnames()
 

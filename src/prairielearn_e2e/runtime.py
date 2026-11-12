@@ -103,7 +103,6 @@ def _run_git(
             check=check,
             stdout=subprocess.PIPE,
             cwd=cwd,
-            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"} if cwd else None,
         )
     except _GitError as exc:
         raise HarnessError(str(exc)) from exc
