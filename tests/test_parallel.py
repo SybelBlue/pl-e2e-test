@@ -318,7 +318,12 @@ def test_real_shards_match_serial_replay(
         for line in output.splitlines()
         if line.startswith("Replay without sharding: ")
     )
-    assert shlex.split(replay) == [sys.executable, "-m", "prairielearn_e2e", *arguments]
+    assert shlex.split(replay) == [
+        "pl-e2e-test",
+        *arguments,
+        "--prairielearn-version",
+        "a" * 40,
+    ]
     result = subprocess.run(
         [
             sys.executable,

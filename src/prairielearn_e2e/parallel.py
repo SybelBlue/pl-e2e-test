@@ -23,7 +23,7 @@ from rich.text import Text
 from .errors import HarnessError
 from .fuzz import changed_question_paths
 from .reporting import ReportError, merge_reports
-from .runtime import bootstrap_command
+from .runtime import active_runtime, bootstrap_command
 
 
 @dataclass
@@ -91,6 +91,26 @@ def _diff_requires_runtime(arguments: Sequence[str], course_root: Path) -> bool:
     return bool(changed_question_paths(options.base, options.head, course_root))
 
 
+def _replay_arguments(arguments: Sequence[str]) -> list[str]:
+    runtime = active_runtime()
+    if runtime is None:
+        return list(arguments)
+    replay: list[str] = []
+    skip_value = False
+    for argument in arguments:
+        if skip_value:
+            skip_value = False
+            continue
+        if argument == "--prairielearn-version":
+            skip_value = True
+            continue
+        if argument.startswith("--prairielearn-version="):
+            continue
+        replay.append(argument)
+    replay.extend(("--prairielearn-version", runtime.identity.commit))
+    return replay
+
+
 def run_parallel(
     arguments: Sequence[str],
     *,
@@ -134,14 +154,17 @@ def run_parallel(
         if bootstrap_status is not None:
             return bootstrap_status
     console = Console()
-    invocation = [sys.executable, "-m", "prairielearn_e2e"]
+    child_invocation = [sys.executable, "-m", "prairielearn_e2e"]
+    replay_invocation = ["pl-e2e-test"]
     if command == "diff":
-        invocation.append("diff")
-    invocation.extend(forwarded)
+        child_invocation.append("diff")
+        replay_invocation.append("diff")
+    child_invocation.extend(forwarded)
+    replay_invocation.extend(_replay_arguments(forwarded))
     if seed is not None:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
     console.print(
-        f"Replay without sharding: {shlex.join(invocation)}",
+        f"Replay without sharding: {shlex.join(replay_invocation)}",
         markup=False,
         soft_wrap=True,
     )
@@ -182,7 +205,7 @@ def run_parallel(
                     try:
                         child.process = subprocess.Popen(
                             [
-                                *invocation,
+                                *child_invocation,
                                 "--shard",
                                 f"{index}/{shard_count}",
                                 "--shard-report",
