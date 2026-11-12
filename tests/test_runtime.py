@@ -117,6 +117,15 @@ def test_local_selector_uses_local_head_without_fetching(tmp_path: Path) -> None
     assert runtime.resolve_local_selector(tmp_path, commit) == commit
 
 
+def test_missing_local_repository_reports_the_path(tmp_path: Path) -> None:
+    missing = tmp_path / "PrairieLarn"
+
+    with pytest.raises(
+        HarnessError, match=f"working directory does not exist: {missing}"
+    ):
+        runtime.resolve_local_selector(missing, "latest")
+
+
 def test_runtime_options_default_latest_and_cli_override(tmp_path: Path) -> None:
     (tmp_path / "pyproject.toml").write_text(
         '[tool.pl-e2e-test]\nprairielearnVersion = "release"\n'

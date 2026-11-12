@@ -102,6 +102,8 @@ def active_runtime() -> RuntimeContext | None:
 def _run_git(
     arguments: Sequence[str], *, cwd: Path | None = None, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
+    if cwd is not None and not cwd.is_dir():
+        raise HarnessError(f"Git working directory does not exist: {cwd}")
     try:
         return subprocess.run(
             ["git", *arguments],
