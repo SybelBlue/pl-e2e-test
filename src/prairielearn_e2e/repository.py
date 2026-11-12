@@ -417,14 +417,10 @@ class PrairieLearnRepository:
             raw = json.loads(self.runtime_metadata_path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return frozenset()
-        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-            raise HarnessError(
-                f"Unable to read runtime cache metadata {self.runtime_metadata_path}: {exc}"
-            ) from exc
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return frozenset()
         if not isinstance(raw, dict) or raw.get("schema_version") != 1:
-            raise HarnessError(
-                f"{self.runtime_metadata_path}: unsupported runtime cache metadata"
-            )
+            return frozenset()
         commits = raw.get("commits")
         if not isinstance(commits, list) or not all(
             isinstance(commit, str)
@@ -432,9 +428,7 @@ class PrairieLearnRepository:
             and all(character in "0123456789abcdefABCDEF" for character in commit)
             for commit in commits
         ):
-            raise HarnessError(
-                f"{self.runtime_metadata_path}: runtime commits must be full Git revisions"
-            )
+            return frozenset()
         return frozenset(commit.lower() for commit in commits)
 
     def _mark_runtime_ready(self, commit: str) -> None:

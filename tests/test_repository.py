@@ -150,6 +150,29 @@ def test_managed_cache_materializes_selective_runtime_and_marks_it_ready(
     assert git_backend.archive_lazy_fetches == [(True, True), (True, True)]
 
 
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        '{"schema_version": 1, "commits": [',
+        '{"schema_version": 2, "commits": []}',
+        '{"schema_version": 1, "commits": ["not-a-commit"]}',
+    ],
+)
+def test_runtime_materialization_replaces_unusable_informational_metadata(
+    fs_root: Path, git_backend: _StubGitBackend, metadata: str
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "a" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    managed.runtime_metadata_path.parent.mkdir(parents=True)
+    managed.runtime_metadata_path.write_text(metadata)
+
+    runtime = managed.materialize_runtime(fs_root / "runtime")
+
+    assert runtime.python_path.is_dir()
+    assert managed.runtime_ready_commits() == {source.commit}
+
+
 def test_local_runtime_override_never_fetches_or_marks_managed_cache(
     fs_root: Path, git_backend: _StubGitBackend
 ) -> None:
