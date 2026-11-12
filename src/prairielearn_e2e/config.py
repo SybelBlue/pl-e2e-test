@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+import os
+import stat
+import tempfile
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
+
+import tomlkit
+from tomlkit.exceptions import ParseError
+from tomlkit.items import AbstractTable, InlineTable
 
 
 @dataclass(frozen=True, slots=True)
@@ -20,6 +27,16 @@ class HarnessConfig:
 DEFAULT_CONFIG = HarnessConfig()
 
 
+def _config_path(
+    path: str | Path | None = None, *, course_root: str | Path | None = None
+) -> Path:
+    return (
+        Path(path)
+        if path is not None
+        else Path(course_root or Path.cwd()) / "pyproject.toml"
+    )
+
+
 def load_config(
     path: str | Path | None = None, *, course_root: str | Path | None = None
 ) -> HarnessConfig:
@@ -28,11 +45,7 @@ def load_config(
     Without an explicit path, look for pyproject.toml in the course root.
     A missing implicit file is allowed; a missing explicit file is an error.
     """
-    config_path = (
-        Path(path)
-        if path is not None
-        else Path(course_root or Path.cwd()) / "pyproject.toml"
-    )
+    config_path = _config_path(path, course_root=course_root)
     try:
         with config_path.open("rb") as config_file:
             document = tomllib.load(config_file)
@@ -76,3 +89,62 @@ def load_config(
             "nonGradableSelectors", DEFAULT_CONFIG.non_gradable_answer_selectors
         ),
     )
+
+
+def set_prairielearn_version(
+    version: str,
+    path: str | Path | None = None,
+    *,
+    course_root: str | Path | None = None,
+) -> Path:
+    """Set the configured PrairieLearn version in an existing TOML document."""
+
+    config_path = _config_path(path, course_root=course_root)
+    if config_path.is_symlink():
+        config_path = config_path.resolve(strict=True)
+    contents = config_path.read_text(encoding="utf-8")
+    try:
+        document = tomlkit.parse(contents)
+    except ParseError as exc:
+        raise ValueError(f"Unable to read {config_path}: invalid TOML: {exc}") from exc
+
+    tool = document.get("tool")
+    if tool is None:
+        tool = tomlkit.table()
+        document["tool"] = tool
+    elif not isinstance(tool, AbstractTable):
+        raise TypeError("tool must be a table")
+
+    config = tool.get("pl-e2e-test")
+    if config is None:
+        config = (
+            tomlkit.inline_table() if isinstance(tool, InlineTable) else tomlkit.table()
+        )
+        tool["pl-e2e-test"] = config
+    elif not isinstance(config, AbstractTable):
+        raise TypeError("tool.pl-e2e-test must be a table")
+    config["prairielearnVersion"] = version
+
+    rendered = tomlkit.dumps(document)
+    mode = stat.S_IMODE(config_path.stat().st_mode)
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=config_path.parent,
+            prefix=f".{config_path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            temporary.write(rendered)
+        os.chmod(temporary_path, mode)
+        os.replace(temporary_path, config_path)
+    finally:
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink()
+            except FileNotFoundError:
+                pass
+    return config_path

@@ -21,6 +21,7 @@ dependencies = [
   "pytest>=9.1",
   "rich>=14",
   "ruff>=0.16",
+  "tomlkit>=0.15.2",
 ]
 
 [dependency-groups]

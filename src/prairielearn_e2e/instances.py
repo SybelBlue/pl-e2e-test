@@ -1,9 +1,10 @@
-"""Show PrairieLearn sources and revisions available to pl-e2e-test."""
+"""Show, configure, or clear PrairieLearn revisions available to pl-e2e-test."""
 
 from __future__ import annotations
 
 import argparse
 import os
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -11,11 +12,12 @@ from rich.console import Console
 from rich.table import Table
 
 from ._git import _FULL_COMMIT
-from .config import load_config
+from .config import load_config, set_prairielearn_version
 from .errors import HarnessError
 from .repository import (
     PrairieLearnRepository,
     PrairieLearnSource,
+    clear_managed_cache,
     discover_managed_caches,
     installed_prairielearn_source,
 )
@@ -23,12 +25,53 @@ from .runtime import (
     _local_source_url,
     active_runtime,
     resolve_local_selector,
+    resolve_local_tag,
     resolve_remote_selector,
+    resolve_remote_tag,
 )
+
+_PRAIRIELEARN_RELEASE_TAG = re.compile(r"v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)*")
 
 
 def _display_commit(commit: str | None) -> str:
     return commit if commit else "—"
+
+
+def _set_configured_version(
+    value: str,
+    *,
+    course_root: Path,
+    config_path: Path | None,
+    prairielearn_path: Path | None,
+) -> tuple[Path, str, str]:
+    target = config_path if config_path is not None else course_root / "pyproject.toml"
+    if not target.is_file():
+        raise HarnessError(f"Configuration file does not exist: {target}")
+
+    selector = value.strip()
+    if _FULL_COMMIT.fullmatch(selector):
+        commit = selector.lower()
+        if prairielearn_path is not None:
+            commit = resolve_local_selector(prairielearn_path.resolve(), commit)
+        selector = commit
+    else:
+        if _PRAIRIELEARN_RELEASE_TAG.fullmatch(selector) is None:
+            raise HarnessError(
+                "--set must be a full 40-character commit SHA or a PrairieLearn "
+                "release tag such as 3.2.0"
+            )
+        if prairielearn_path is not None:
+            commit = resolve_local_tag(prairielearn_path.resolve(), selector)
+        else:
+            active = active_runtime()
+            url = (
+                active.identity.url
+                if active is not None
+                else installed_prairielearn_source(course_root).url
+            )
+            commit = resolve_remote_tag(url, selector)
+    path = set_prairielearn_version(selector, config_path, course_root=course_root)
+    return path, selector, commit
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -41,7 +84,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--prairielearn-path", type=Path)
     parser.add_argument("--prairielearn-version")
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
+        "--clear-cache",
+        action="store_true",
+        help="remove all cached PrairieLearn instances and exit",
+    )
+    action.add_argument(
+        "--set",
+        dest="set_version",
+        metavar="REVISION",
+        help="validate and save a full commit SHA or PrairieLearn release tag",
+    )
+    action.add_argument(
         "--refresh",
         action="store_true",
         help="resolve the configured moving selector against its Git remote",
@@ -49,7 +104,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.refresh and args.prairielearn_path is not None:
         parser.error("--refresh cannot be used with --prairielearn-path")
+    if args.set_version is not None and args.prairielearn_version is not None:
+        parser.error("--set cannot be used with --prairielearn-version")
+    if args.clear_cache:
+        try:
+            cache_root = clear_managed_cache()
+        except (HarnessError, OSError) as exc:
+            parser.error(str(exc))
+        Console().print(f"Cleared PrairieLearn instance cache at {cache_root}")
+        return 0
     root = args.course_root.resolve()
+    if args.set_version is not None:
+        try:
+            path, selector, commit = _set_configured_version(
+                args.set_version,
+                course_root=root,
+                config_path=args.config,
+                prairielearn_path=args.prairielearn_path,
+            )
+        except (HarnessError, OSError, TypeError, ValueError) as exc:
+            parser.error(str(exc))
+        Console().print(
+            f"Set tool.pl-e2e-test.prairielearnVersion to {selector!r} in {path} "
+            f"(commit {commit})"
+        )
+        return 0
 
     try:
         config = load_config(args.config, course_root=root)
