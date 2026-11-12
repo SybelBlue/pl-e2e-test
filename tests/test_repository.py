@@ -143,7 +143,7 @@ def test_managed_cache_materializes_selective_runtime(
     assert (runtime.python_path / "pyproject.toml").is_file()
     assert (runtime.elements_path / "pl-example/info.json").is_file()
     assert second.elements_path.is_dir()
-    assert managed.runtime_ready_commits() == frozenset()
+    assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
     assert git_backend.runtime_archives == [
         (managed.cache_path, source.commit),
         (managed.cache_path, source.commit),
@@ -167,9 +167,11 @@ def test_persistent_runtime_is_materialized_once_at_a_stable_path(
     assert first.python_path == managed.runtime_path / "python"
     assert first.elements_path == managed.runtime_path / "elements"
     assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
-    assert managed.runtime_ready_commits() == {source.commit}
+    assert repository._runtime_ready_commits(managed.runtime_path.parent) == {
+        source.commit
+    }
     shutil.rmtree(managed.runtime_path)
-    assert managed.runtime_ready_commits() == frozenset()
+    assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
 
 
 def test_persistent_runtime_reuses_an_explicit_local_source(
@@ -189,7 +191,9 @@ def test_persistent_runtime_reuses_an_explicit_local_source(
     assert git_backend.runtime_archives == [(selected, source.commit)]
     assert git_backend.archive_lazy_fetches == [(True, False)]
     assert git_backend.fetches == []
-    assert managed.runtime_ready_commits() == {source.commit}
+    assert repository._runtime_ready_commits(managed.runtime_path.parent) == {
+        source.commit
+    }
 
 
 def test_persistent_runtime_prunes_stale_revisions(
@@ -227,7 +231,7 @@ def test_local_runtime_override_never_fetches_or_marks_managed_cache(
     assert runtime.elements_path.is_dir()
     assert git_backend.fetches == []
     assert git_backend.archive_lazy_fetches == [(True, False)]
-    assert managed.runtime_ready_commits() == frozenset()
+    assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
 
 
 def test_discovers_every_managed_source_without_network(
@@ -259,6 +263,51 @@ def test_discovers_every_managed_source_without_network(
     by_url = {item.url: item for item in discovered}
     assert by_url[sources[0].url].runtime_ready == {sources[0].commit}
     assert by_url[sources[1].url].runtime_ready == frozenset()
+
+
+def test_discovers_runtime_materialized_only_from_an_override(
+    monkeypatch: pytest.MonkeyPatch,
+    fs_root: Path,
+    git_backend: _StubGitBackend,
+) -> None:
+    source = PrairieLearnSource("https://example.test/override.git", "3" * 40)
+    selected = fs_root / "worktree"
+    cache_root = fs_root / "cache"
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.create_repository(selected, source.url, (source.commit,), bare=False)
+    managed = fake_repository(source, git_backend, cache_root)
+    managed.materialize_runtime(clone_path=selected)
+    monkeypatch.setattr(repository, "_SubprocessGitBackend", lambda: git_backend)
+
+    assert not managed.cache_path.exists()
+    assert repository.discover_managed_caches(cache_root) == (
+        repository.CachedPrairieLearnRepository(
+            url=source.url,
+            path=managed.cache_path,
+            commits=(),
+            runtime_ready=frozenset({source.commit}),
+        ),
+    )
+
+
+def test_cache_discovery_warns_and_skips_invalid_entries(
+    monkeypatch: pytest.MonkeyPatch,
+    fs_root: Path,
+    git_backend: _StubGitBackend,
+) -> None:
+    source = PrairieLearnSource("https://example.test/valid.git", "4" * 40)
+    cache_root = fs_root / "cache"
+    managed = fake_repository(source, git_backend, cache_root)
+    git_backend.create_repository(
+        managed.cache_path, source.url, (source.commit,), bare=True
+    )
+    (cache_root / "broken.git").mkdir()
+    monkeypatch.setattr(repository, "_SubprocessGitBackend", lambda: git_backend)
+
+    with pytest.warns(RuntimeWarning, match="Skipping invalid PrairieLearn cache"):
+        discovered = repository.discover_managed_caches(cache_root)
+
+    assert [item.url for item in discovered] == [source.url]
 
 
 def test_cache_paths_are_isolated_by_source_url(fs_root: Path) -> None:

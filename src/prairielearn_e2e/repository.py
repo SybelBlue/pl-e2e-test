@@ -11,6 +11,7 @@ import tarfile
 import tempfile
 import time
 import tomllib
+import warnings
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
@@ -33,6 +34,7 @@ from .errors import HarnessError
 
 _CACHE_LOCK_TIMEOUT_SECONDS = 120
 _RUNTIME_CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
+_RUNTIME_SOURCE_FILENAME = ".source.json"
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
 _Result = TypeVar("_Result")
 
@@ -156,6 +158,15 @@ def _runtime_ready_commits(path: Path) -> frozenset[str]:
         and (candidate / "python/pyproject.toml").is_file()
         and (candidate / "elements").is_dir()
     )
+
+
+def _runtime_source_url(path: Path) -> str | None:
+    try:
+        payload = json.loads((path / _RUNTIME_SOURCE_FILENAME).read_text("utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError, OSError, TypeError):
+        return None
+    url = payload.get("url") if isinstance(payload, dict) else None
+    return url if isinstance(url, str) and url else None
 
 
 def _managed_cache_url(
@@ -290,6 +301,7 @@ class PrairieLearnRepository:
                 cached = self._runtime_at(destination)
                 if cached is not None:
                     os.utime(destination)
+                    self._record_runtime_source(destination.parent)
                     self._prune_stale_runtimes(destination)
                     return cached
                 with tempfile.TemporaryDirectory(
@@ -304,6 +316,7 @@ class PrairieLearnRepository:
                     temporary.rename(destination)
                 runtime = self._runtime_at(destination)
                 assert runtime is not None
+                self._record_runtime_source(destination.parent)
                 self._prune_stale_runtimes(destination)
                 return runtime
         except Timeout as exc:
@@ -315,6 +328,27 @@ class PrairieLearnRepository:
             raise HarnessError(
                 f"Unable to materialize PrairieLearn runtime cache {destination}: {exc}"
             ) from exc
+
+    def _record_runtime_source(self, runtime_root: Path) -> None:
+        source_path = runtime_root / _RUNTIME_SOURCE_FILENAME
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=runtime_root,
+            prefix=f".{_RUNTIME_SOURCE_FILENAME}.",
+            suffix=".tmp",
+            delete=False,
+        ) as temporary:
+            temporary_path = Path(temporary.name)
+            json.dump({"url": self.source.url}, temporary, sort_keys=True)
+            temporary.write("\n")
+        try:
+            os.replace(temporary_path, source_path)
+        finally:
+            try:
+                temporary_path.unlink()
+            except FileNotFoundError:
+                pass
 
     def _prune_stale_runtimes(self, current: Path) -> None:
         cutoff = time.time() - _RUNTIME_CACHE_MAX_AGE_SECONDS
@@ -493,11 +527,6 @@ class PrairieLearnRepository:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as tar:
             tar.extractall(destination, filter="data")
 
-    def runtime_ready_commits(self) -> frozenset[str]:
-        """Return cached revisions whose two runtime subtrees were hydrated."""
-
-        return _runtime_ready_commits(self.runtime_path.parent)
-
 
 def discover_managed_caches(
     cache_root: Path | None = None,
@@ -508,29 +537,54 @@ def discover_managed_caches(
     if not root.is_dir():
         return ()
     git = _SubprocessGitBackend()
-    caches: list[CachedPrairieLearnRepository] = []
+    caches: dict[str, CachedPrairieLearnRepository] = {}
     for repository_path in sorted(root.glob("*.git")):
-        url = _managed_cache_url(repository_path, git)
         try:
+            url = _managed_cache_url(repository_path, git)
             commits = git.cached_commits(repository_path)
-        except _GitError as exc:
-            raise HarnessError(
-                f"Unable to inspect managed PrairieLearn cache {repository_path}: {exc}"
-            ) from exc
-        expected_path = _cache_path(url, root)
-        if expected_path != repository_path:
-            raise HarnessError(
-                f"Managed PrairieLearn cache {repository_path} does not match its "
-                f"origin {url!r}"
+            if _cache_path(url, root) != repository_path:
+                raise HarnessError(
+                    f"Managed PrairieLearn cache {repository_path} does not match "
+                    f"its origin {url!r}"
+                )
+        except (HarnessError, _GitError) as exc:
+            warnings.warn(
+                f"Skipping invalid PrairieLearn cache {repository_path}: {exc}",
+                RuntimeWarning,
+                stacklevel=2,
             )
-        caches.append(
-            CachedPrairieLearnRepository(
-                url=url,
-                path=repository_path,
-                commits=commits,
-                runtime_ready=_runtime_ready_commits(
-                    root / "runtimes" / repository_path.stem
-                ),
-            )
+            continue
+        caches[repository_path.stem] = CachedPrairieLearnRepository(
+            url=url,
+            path=repository_path,
+            commits=commits,
+            runtime_ready=frozenset(),
         )
-    return tuple(caches)
+
+    runtimes_root = root / "runtimes"
+    if runtimes_root.is_dir():
+        for runtime_root in sorted(runtimes_root.iterdir()):
+            if not runtime_root.is_dir():
+                continue
+            cached = caches.get(runtime_root.name)
+            url = (
+                cached.url if cached is not None else _runtime_source_url(runtime_root)
+            )
+            if url is None:
+                continue
+            expected_path = _cache_path(url, root)
+            if expected_path.stem != runtime_root.name:
+                warnings.warn(
+                    f"Skipping PrairieLearn runtime cache {runtime_root}: source "
+                    f"metadata does not match {url!r}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+                continue
+            caches[runtime_root.name] = CachedPrairieLearnRepository(
+                url=url,
+                path=cached.path if cached is not None else expected_path,
+                commits=cached.commits if cached is not None else (),
+                runtime_ready=_runtime_ready_commits(runtime_root),
+            )
+    return tuple(caches[key] for key in sorted(caches))

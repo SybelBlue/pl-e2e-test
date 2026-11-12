@@ -47,6 +47,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="resolve the configured moving selector against its Git remote",
     )
     args = parser.parse_args(argv)
+    if args.refresh and args.prairielearn_path is not None:
+        parser.error("--refresh cannot be used with --prairielearn-path")
     root = args.course_root.resolve()
 
     try:
@@ -107,7 +109,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         configured_state = "refresh required"
     elif args.prairielearn_path is not None:
         configured_state = "local runtime source"
-    elif configured_commit in cached and configured_commit in ready:
+    elif configured_commit in ready:
         configured_state = "runtime ready"
     elif configured_commit in cached:
         configured_state = "legacy/partial cache"
@@ -123,7 +125,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
 
     for cache in caches:
-        for commit in cache.commits:
+        for commit in sorted(set(cache.commits) | cache.runtime_ready):
             table.add_row(
                 "cache",
                 cache.url,

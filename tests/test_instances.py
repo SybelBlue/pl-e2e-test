@@ -98,7 +98,30 @@ def test_instances_refresh_resolves_moving_selector(
     assert "runtime ready" in inventory.getvalue()
 
 
-def test_instances_local_override_never_refreshes_remote(
+def test_instances_rejects_refresh_with_a_local_override(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    local = tmp_path / "PrairieLearn"
+    local.mkdir()
+    monkeypatch.setattr(instances, "_local_source_url", lambda root: root.as_uri())
+    monkeypatch.setattr(
+        instances, "resolve_local_selector", lambda root, selector: "d" * 40
+    )
+    with pytest.raises(SystemExit) as error:
+        instances.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--prairielearn-path",
+                str(local),
+                "--refresh",
+            ]
+        )
+
+    assert error.value.code == 2
+
+
+def test_instances_uses_a_local_override_without_remote_access(
     monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
 ) -> None:
     local = tmp_path / "PrairieLearn"
@@ -120,13 +143,44 @@ def test_instances_local_override_never_refreshes_remote(
                 str(tmp_path),
                 "--prairielearn-path",
                 str(local),
-                "--refresh",
             ]
         )
         == 0
     )
-
     assert "local runtime source" in inventory.getvalue()
+
+
+def test_runtime_only_revision_is_reported_as_ready(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    commit = "d" * 40
+    monkeypatch.setattr(
+        instances,
+        "discover_managed_caches",
+        lambda: (
+            CachedPrairieLearnRepository(
+                "https://example.test/PrairieLearn.git",
+                Path("/cache/prairielearn.git"),
+                (),
+                frozenset({commit}),
+            ),
+        ),
+    )
+
+    assert (
+        instances.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--prairielearn-version",
+                commit,
+            ]
+        )
+        == 0
+    )
+    rendered = inventory.getvalue()
+    assert rendered.count("runtime ready") == 2
+    assert commit[:12] in rendered
 
 
 def test_instances_rejects_abbreviated_runtime_options(
