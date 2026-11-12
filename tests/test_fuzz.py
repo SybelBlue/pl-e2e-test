@@ -586,3 +586,33 @@ def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
 
     assert error.value.code == 2
     assert "unable to identify PrairieLearn" in capsys.readouterr().err
+
+
+def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        "[tool.pl-e2e-test]\nprairielearnVersion = 3\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    with pytest.raises(SystemExit) as error:
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+
+    assert error.value.code == 2
+    assert "prairielearnVersion must be a non-empty string" in capsys.readouterr().err
