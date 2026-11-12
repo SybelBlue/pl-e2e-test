@@ -627,7 +627,7 @@ def _print_terminal(
                 Text.assemble((result.outcome.upper(), "bold red"), f" {result.nodeid}")
             )
             if result.detail:
-                ui.out.print(result.detail, markup=False)
+                ui.out.print(result.detail, markup=False, emoji=False, soft_wrap=True)
         elif ui.verbose < 2:
             continue
         elif verbose_results:
@@ -639,11 +639,11 @@ def _print_terminal(
             )
         for heading, content in result.sections:
             ui.out.rule(heading)
-            ui.out.print(content, markup=False)
+            ui.out.print(content, markup=False, emoji=False, soft_wrap=True)
     if warnings and ui.quiet == 0:
         ui.out.rule(Text("warnings summary", style="bold yellow"))
         for warning in warnings:
-            ui.out.print(warning, markup=False)
+            ui.out.print(warning, markup=False, emoji=False, soft_wrap=True)
     noteworthy = [
         result
         for result in results

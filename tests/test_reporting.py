@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import io
 import json
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import pytest
+from rich.console import Console
 
 from prairielearn_e2e.reporting import (
     REPORT_SCHEMA_VERSION,
@@ -16,6 +18,7 @@ from prairielearn_e2e.reporting import (
 )
 from prairielearn_e2e.runtime import PrairieLearnIdentity
 from prairielearn_e2e.sharding import Shard
+from prairielearn_e2e.ui import CliContext
 
 TEST_IDENTITY = PrairieLearnIdentity(
     "https://example.test/PrairieLearn.git", "exact", "a" * 40
@@ -124,6 +127,28 @@ def test_merge_reports_writes_terminal_and_junit(
         "time": "2.250000",
     }
     assert [case.attrib["name"] for case in suite.findall("testcase")] == full
+
+
+def test_merge_reports_preserves_preformatted_failure_output(tmp_path: Path) -> None:
+    nodeid = "suite.py::test_failure"
+    detail = "failure " + "x" * 120 + " :x:"
+    capture = "captured " + "y" * 120 + " :x:"
+    phases = _complete(nodeid, "failed")
+    phases[1]["longrepr"] = detail
+    phases[1]["sections"] = [["Captured stdout", capture]]
+    report = tmp_path / "report.pl-e2e-report.json"
+    _write_report(report, Shard(1, 1), [nodeid], [nodeid], phases, exit_status=1)
+    output = io.StringIO()
+    console = Console(file=output, width=40, force_terminal=False)
+    context = CliContext(console=console, error_console=console)
+
+    assert merge_reports([report], tmp_path / "results.xml", context=context) == 1
+
+    rendered = output.getvalue()
+    assert detail in rendered
+    assert capture in rendered
+    assert rendered.count(":x:") == 2
+    assert "❌" not in rendered
 
 
 def test_merge_accepts_all_empty_diff_shards(
