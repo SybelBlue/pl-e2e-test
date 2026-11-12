@@ -346,9 +346,11 @@ def bootstrap_command(
                 env=environment,
                 check=False,
             )
+        except KeyboardInterrupt:
+            return 130
         except OSError as exc:
             raise HarnessError(f"Unable to launch PrairieLearn runtime: {exc}") from exc
-    return result.returncode
+    return result.returncode if result.returncode >= 0 else 128 - result.returncode
 
 
 def current_identity(course_root: str | Path | None = None) -> PrairieLearnIdentity:

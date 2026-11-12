@@ -268,6 +268,79 @@ def test_bootstrap_absolutizes_paths_before_changing_working_directory(
     ]
 
 
+@pytest.mark.parametrize(("returncode", "expected"), [(-2, 130), (-15, 143)])
+def test_bootstrap_translates_child_signals_to_shell_statuses(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    returncode: int,
+    expected: int,
+) -> None:
+    options = runtime.RuntimeOptions(tmp_path, None, "latest", None)
+    identity = runtime.PrairieLearnIdentity(
+        "https://example.test/PrairieLearn.git", "latest", "a" * 40
+    )
+
+    class FakeRepository:
+        def __init__(self, source: object) -> None:
+            self.source = source
+
+        def materialize_runtime(
+            self, destination: Path, clone_path: Path | None = None
+        ) -> MaterializedRuntime:
+            python_path = destination / "python"
+            elements_path = destination / "elements"
+            python_path.mkdir()
+            elements_path.mkdir()
+            return MaterializedRuntime(python_path, elements_path)
+
+    monkeypatch.setattr(runtime, "runtime_options", lambda *a, **k: options)
+    monkeypatch.setattr(runtime, "resolve_identity", lambda selected: identity)
+    monkeypatch.setattr(runtime, "PrairieLearnRepository", FakeRepository)
+    monkeypatch.setattr(runtime.shutil, "which", lambda command: "/usr/bin/uv")
+    monkeypatch.setattr(runtime, "_uv_project_root", lambda root: tmp_path)
+    monkeypatch.setattr(
+        runtime.subprocess,
+        "run",
+        lambda command, **kwargs: subprocess.CompletedProcess(command, returncode),
+    )
+
+    assert runtime.bootstrap_command([], arguments=[], course_root=tmp_path) == expected
+
+
+def test_bootstrap_returns_130_on_keyboard_interrupt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    options = runtime.RuntimeOptions(tmp_path, None, "latest", None)
+    identity = runtime.PrairieLearnIdentity(
+        "https://example.test/PrairieLearn.git", "latest", "a" * 40
+    )
+
+    class FakeRepository:
+        def __init__(self, source: object) -> None:
+            self.source = source
+
+        def materialize_runtime(
+            self, destination: Path, clone_path: Path | None = None
+        ) -> MaterializedRuntime:
+            python_path = destination / "python"
+            elements_path = destination / "elements"
+            python_path.mkdir()
+            elements_path.mkdir()
+            return MaterializedRuntime(python_path, elements_path)
+
+    def interrupt(command: list[str], **kwargs: Any) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(runtime, "runtime_options", lambda *a, **k: options)
+    monkeypatch.setattr(runtime, "resolve_identity", lambda selected: identity)
+    monkeypatch.setattr(runtime, "PrairieLearnRepository", FakeRepository)
+    monkeypatch.setattr(runtime.shutil, "which", lambda command: "/usr/bin/uv")
+    monkeypatch.setattr(runtime, "_uv_project_root", lambda root: tmp_path)
+    monkeypatch.setattr(runtime.subprocess, "run", interrupt)
+
+    assert runtime.bootstrap_command([], arguments=[], course_root=tmp_path) == 130
+
+
 def test_active_runtime_prevents_recursive_bootstrap(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
