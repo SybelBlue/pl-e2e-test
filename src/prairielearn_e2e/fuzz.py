@@ -265,17 +265,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error(f"could not find the course Git repository: {exc}")
 
     try:
-        bootstrap_status = bootstrap_command(
-            ["diff", *raw_arguments],
-            arguments=raw_arguments,
-            course_root=repository_root,
-        )
-    except (HarnessError, OSError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
-    if bootstrap_status is not None:
-        return bootstrap_status
-
-    try:
         ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
     except (TypeError, ValueError) as exc:
         parser.error(str(exc))
@@ -292,6 +281,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if question_paths == [QUESTIONS_ROOT]:
         log_full_question_run(changed_files, ignored_patterns)
+
+    try:
+        bootstrap_status = bootstrap_command(
+            ["diff", *raw_arguments],
+            arguments=raw_arguments,
+            course_root=repository_root,
+        )
+    except (HarnessError, OSError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
+    if bootstrap_status is not None:
+        return bootstrap_status
 
     fuzz_seed = args.fuzz_seed
     if fuzz_seed is None:

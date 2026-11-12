@@ -305,6 +305,11 @@ def test_empty_diff_does_not_generate_a_seed(
         "randbits",
         lambda bits: pytest.fail("empty diff must not generate a fuzz seed"),
     )
+    monkeypatch.setattr(
+        fuzz,
+        "bootstrap_command",
+        lambda *args, **kwargs: pytest.fail("empty diff must not bootstrap a runtime"),
+    )
 
     result = fuzz.main(
         [
