@@ -117,6 +117,23 @@ def test_direct_pytest_rejects_unactivated_prairielearn_version() -> None:
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 
+def test_shard_report_identity_failure_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    config = FakeConfig(None)
+    config.options["fuzz_seeds"] = False
+    config.options["shard"] = Shard(1, 2)
+    config.options["shard_report"] = str(tmp_path / "report.json")
+
+    def fail_identity(course_root: Path) -> None:
+        raise pytest_plugin.HarnessError("not installed from Git")
+
+    monkeypatch.setattr(pytest_plugin, "current_identity", fail_identity)
+
+    with pytest.raises(pytest.UsageError, match="unable to identify PrairieLearn"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
 def test_serial_run_emits_synthetic_failure_for_unobserved_expected_error(
     pytester: pytest.Pytester,
 ) -> None:

@@ -8,6 +8,7 @@ import sys
 import time
 import warnings
 from collections.abc import Generator, Hashable
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import Any, cast
 
@@ -159,11 +160,17 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError(
                 f"unable to replace shard report {report_path}: {exc}"
             ) from exc
+        try:
+            identity = current_identity(_course_root(config))
+        except (HarnessError, PackageNotFoundError) as exc:
+            raise pytest.UsageError(
+                f"unable to identify PrairieLearn for shard report: {exc}"
+            ) from exc
         recorder = ShardReportRecorder(
             path=report_path,
             shard=cast(Shard, shard),
             fuzz_seed=fuzz_seed,
-            prairielearn=current_identity(_course_root(config)),
+            prairielearn=identity,
         )
         recorder.expected_error_audit = expected_error_audit
         config.stash[_REPORTER_KEY] = recorder
