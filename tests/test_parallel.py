@@ -405,6 +405,60 @@ def test_real_no_change_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert list(ET.parse(tmp_path / "diff.xml").iter("testcase")) == []
 
 
+def test_empty_parallel_diff_resolves_and_pins_runtime_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    for name in (
+        "PL_E2E_RUNTIME_ROOT",
+        "PL_E2E_RUNTIME_URL",
+        "PL_E2E_RUNTIME_SELECTOR",
+        "PL_E2E_RUNTIME_COMMIT",
+    ):
+        monkeypatch.delenv(name)
+    monkeypatch.setattr(
+        parallel,
+        "_diff_selection",
+        lambda arguments, root: (parallel.DiffSelection(()), "selection"),
+    )
+    identities: list[object] = []
+
+    def resolve(options: object) -> PrairieLearnIdentity:
+        identities.append(options)
+        return TEST_IDENTITY
+
+    commands: list[list[str]] = []
+
+    def popen(command: list[str], **kwargs: Any) -> FinishedProcess:
+        commands.append(command)
+        assert kwargs["env"][parallel.DIFF_SELECTION_ENV] == "selection"
+        report = Path(command[command.index("--shard-report") + 1])
+        write_empty_shard_report(
+            report,
+            parse_shard(command[command.index("--shard") + 1]),
+            prairielearn=TEST_IDENTITY,
+        )
+        return FinishedProcess(0)
+
+    monkeypatch.setattr(parallel, "resolve_identity", resolve)
+    monkeypatch.setattr(parallel.subprocess, "Popen", popen)
+
+    assert (
+        run_parallel(
+            ["--base", "HEAD"],
+            command="diff",
+            shard_count=2,
+            course_root=tmp_path,
+        )
+        == 0
+    )
+    assert len(identities) == 1
+    assert len(commands) == 2
+    assert all(
+        command[command.index("--prairielearn-version") + 1] == TEST_IDENTITY.commit
+        for command in commands
+    )
+
+
 def test_diff_preflight_uses_git_toplevel_and_shared_references(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -414,15 +468,18 @@ def test_diff_preflight_uses_git_toplevel_and_shared_references(
     calls: list[tuple[str, str, Path]] = []
     monkeypatch.setattr(parallel, "git_repository_root", lambda start: repository)
 
-    def changed(base: str, head: str, root: Path) -> list[Path]:
+    def select(base: str, head: str, root: Path) -> parallel.DiffSelection:
         calls.append((base, head, root))
-        return [Path("questions/example/server.py")]
+        return parallel.DiffSelection((Path("questions/example"),))
 
-    monkeypatch.setattr(parallel, "changed_question_paths", changed)
+    monkeypatch.setattr(parallel, "select_diff", select)
+    monkeypatch.setattr(parallel, "inherited_diff_selection", lambda *args: None)
 
-    assert parallel._diff_requires_runtime(
+    selection, environment = parallel._diff_selection(
         ["--base=origin/main", "--head", "feature"], subdirectory
     )
+    assert selection.question_paths == (Path("questions/example"),)
+    assert '"base":"origin/main"' in environment
     assert calls == [("origin/main", "feature", repository)]
 
 
@@ -445,6 +502,16 @@ def test_bad_diff_reference_is_a_cli_usage_error(
 
     assert error.value.code == 2
     assert "unable to compare Git revisions" in capsys.readouterr().err
+
+
+def test_parallel_diff_outside_git_is_a_cli_usage_error(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        parallel.main(["--course-root", str(tmp_path), "diff"])
+
+    assert error.value.code == 2
+    assert "could not find the course Git repository" in capsys.readouterr().err
 
 
 def test_default_six_shards_and_merge_failure_precedence(

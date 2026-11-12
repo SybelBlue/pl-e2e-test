@@ -6,7 +6,7 @@ import argparse
 import os
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -216,12 +216,17 @@ def runtime_options(
 ) -> RuntimeOptions:
     """Read runtime-related options without consuming ordinary pytest arguments."""
 
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser = argparse.ArgumentParser(
+        add_help=False, allow_abbrev=False, exit_on_error=False
+    )
     parser.add_argument("--course-root", type=Path)
     parser.add_argument("--config", dest="config_path", type=Path)
     parser.add_argument("--prairielearn-version")
     parser.add_argument("--prairielearn-path", type=Path)
-    parsed, _ = parser.parse_known_args(arguments)
+    try:
+        parsed, _ = parser.parse_known_args(arguments)
+    except argparse.ArgumentError as exc:
+        raise ValueError(str(exc)) from exc
     root = Path(parsed.course_root or course_root or Path.cwd()).resolve()
     config = load_config(parsed.config_path, course_root=root)
     selector = parsed.prairielearn_version or config.prairielearn_version
@@ -315,6 +320,7 @@ def bootstrap_command(
     *,
     arguments: Sequence[str],
     course_root: str | Path | None = None,
+    extra_environment: Mapping[str, str] | None = None,
 ) -> int | None:
     """Run *command* in the selected uv overlay, or return None when active."""
 
@@ -336,6 +342,7 @@ def bootstrap_command(
     )
     environment = {
         **os.environ,
+        **(extra_environment or {}),
         _RUNTIME_ROOT_ENV: str(runtime.python_path.parent.resolve()),
         _RUNTIME_URL_ENV: identity.url,
         _RUNTIME_SELECTOR_ENV: identity.selector,

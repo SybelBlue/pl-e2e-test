@@ -21,9 +21,24 @@ from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
 from rich.text import Text
 
 from .errors import HarnessError
-from .fuzz import changed_question_paths, git_repository_root, parse_diff_references
+from .fuzz import (
+    DIFF_SELECTION_ENV,
+    DiffSelection,
+    git_repository_root,
+    inherited_diff_selection,
+    log_full_question_run,
+    parse_diff_references,
+    select_diff,
+    serialize_diff_selection,
+)
 from .reporting import ReportError, merge_reports
-from .runtime import active_runtime, bootstrap_command, pin_prairielearn_version
+from .runtime import (
+    active_runtime,
+    bootstrap_command,
+    pin_prairielearn_version,
+    resolve_identity,
+    runtime_options,
+)
 
 
 @dataclass
@@ -78,10 +93,16 @@ def _stop(children: Sequence[_Child]) -> None:
             process.wait()
 
 
-def _diff_requires_runtime(arguments: Sequence[str], course_root: Path) -> bool:
+def _diff_selection(
+    arguments: Sequence[str], course_root: Path
+) -> tuple[DiffSelection, str]:
     base, head = parse_diff_references(arguments)
     repository_root = git_repository_root(course_root)
-    return bool(changed_question_paths(base, head, repository_root))
+    inherited = inherited_diff_selection(base, head, repository_root)
+    selection = (
+        inherited if inherited is not None else select_diff(base, head, repository_root)
+    )
+    return selection, serialize_diff_selection(selection, base, head, repository_root)
 
 
 def run_parallel(
@@ -120,14 +141,33 @@ def run_parallel(
     if output_path is not None:
         bootstrap_arguments.extend(("--junitxml", os.fspath(output_path)))
     bootstrap_arguments.extend((command, "--", *forwarded))
-    if command != "diff" or _diff_requires_runtime(forwarded, root):
-        bootstrap_status = bootstrap_command(
-            bootstrap_arguments,
-            arguments=forwarded,
-            course_root=root,
-        )
+    selection: DiffSelection | None = None
+    selection_environment: str | None = None
+    requires_runtime = command != "diff"
+    if command == "diff":
+        selection, selection_environment = _diff_selection(forwarded, root)
+        requires_runtime = bool(selection.question_paths)
+        if not requires_runtime and active_runtime() is None:
+            identity = resolve_identity(runtime_options(forwarded, course_root=root))
+            forwarded = pin_prairielearn_version(forwarded, identity.commit)
+    if requires_runtime:
+        if selection_environment is None:
+            bootstrap_status = bootstrap_command(
+                bootstrap_arguments,
+                arguments=forwarded,
+                course_root=root,
+            )
+        else:
+            bootstrap_status = bootstrap_command(
+                bootstrap_arguments,
+                arguments=forwarded,
+                course_root=root,
+                extra_environment={DIFF_SELECTION_ENV: selection_environment},
+            )
         if bootstrap_status is not None:
             return bootstrap_status
+    if selection is not None and selection.full_run_files:
+        log_full_question_run(selection.full_run_files)
     console = Console()
     child_invocation = [sys.executable, "-m", "prairielearn_e2e"]
     replay_invocation = ["pl-e2e-test"]
@@ -193,6 +233,14 @@ def run_parallel(
                                 os.fspath(child.report),
                             ],
                             cwd=root,
+                            env=(
+                                {
+                                    **os.environ,
+                                    DIFF_SELECTION_ENV: selection_environment,
+                                }
+                                if selection_environment is not None
+                                else None
+                            ),
                             stdout=child.stdout,
                             stderr=child.stderr,
                             text=True,

@@ -140,6 +140,11 @@ def test_runtime_options_default_latest_and_cli_override(tmp_path: Path) -> None
     assert overridden.selector == "f" * 40
 
 
+def test_runtime_options_reports_missing_values_without_exiting(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="expected one argument"):
+        runtime.runtime_options(["--prairielearn-version"], course_root=tmp_path)
+
+
 @pytest.mark.parametrize(
     "arguments",
     [

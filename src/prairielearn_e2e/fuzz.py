@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import secrets
 import shlex
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 from collections.abc import Sequence
+from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,17 +31,30 @@ from .sharding import Shard, parse_shard
 
 QUESTIONS_ROOT = Path("questions")
 PYPROJECT_CONFIG = Path("pyproject.toml")
+DIFF_SELECTION_ENV = "PL_E2E_DIFF_SELECTION"
+
+
+@dataclass(frozen=True, slots=True)
+class DiffSelection:
+    question_paths: tuple[Path, ...]
+    full_run_files: tuple[Path, ...] = ()
 
 
 def git_repository_root(start: Path) -> Path:
     """Return the Git repository containing *start*."""
 
-    result = subprocess.run(
-        ["git", "-C", os.fspath(start), "rev-parse", "--show-toplevel"],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["git", "-C", os.fspath(start), "rev-parse", "--show-toplevel"],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as exc:
+        detail = exc.stderr.strip() if exc.stderr else str(exc)
+        raise HarnessError(
+            f"could not find the course Git repository: {detail}"
+        ) from exc
     return Path(result.stdout.strip()).resolve()
 
 
@@ -138,12 +153,9 @@ def nonignored_files_outside_questions(
     )
 
 
-def log_full_question_run(
-    changed_files: Sequence[Path], ignored_patterns: Sequence[str]
-) -> None:
+def log_full_question_run(outside_files: Sequence[Path]) -> None:
     """Log the changed files responsible for testing every question."""
 
-    outside_files = nonignored_files_outside_questions(changed_files, ignored_patterns)
     print("Non-ignored changed files outside questions; testing every question:")
     for path in outside_files:
         print(f"  - {shlex.quote(path.as_posix())}")
@@ -158,6 +170,12 @@ def question_paths_from_changed_files(
 
     ignored_files = e2e_diff_ignored_files(changed_files, ignore_rules)
     relevant_files = [path for path in changed_files if path not in ignored_files]
+    return _question_paths_from_relevant_files(relevant_files, repository_root)
+
+
+def _question_paths_from_relevant_files(
+    relevant_files: Sequence[Path], repository_root: Path
+) -> list[Path]:
     if any(QUESTIONS_ROOT not in path.parents for path in relevant_files):
         return [QUESTIONS_ROOT]
 
@@ -201,14 +219,94 @@ def changed_files_between(base: str, head: str, repository_root: Path) -> list[P
     return [Path(os.fsdecode(path)) for path in result.stdout.split(b"\0") if path]
 
 
-def changed_question_paths(base: str, head: str, repository_root: Path) -> list[Path]:
-    """Return the question paths selected by a diff and the course ignore rules."""
+def select_diff(base: str, head: str, repository_root: Path) -> DiffSelection:
+    """Compute one reusable question selection for a Git diff."""
 
     ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
     changed_files = changed_files_between(base, head, repository_root)
-    return question_paths_from_changed_files(
-        changed_files, repository_root, ignored_patterns
+    ignored_files = e2e_diff_ignored_files(changed_files, ignored_patterns)
+    relevant_files = [path for path in changed_files if path not in ignored_files]
+    question_paths = _question_paths_from_relevant_files(
+        relevant_files, repository_root
     )
+    full_run_files = (
+        sorted(
+            (path for path in relevant_files if QUESTIONS_ROOT not in path.parents),
+            key=lambda path: path.as_posix(),
+        )
+        if question_paths == [QUESTIONS_ROOT]
+        else []
+    )
+    return DiffSelection(tuple(question_paths), tuple(full_run_files))
+
+
+def serialize_diff_selection(
+    selection: DiffSelection, base: str, head: str, repository_root: Path
+) -> str:
+    """Serialize a resolved selection for bootstrapped and sharded children."""
+
+    return json.dumps(
+        {
+            "repository_root": os.fspath(repository_root.resolve()),
+            "base": base,
+            "head": head,
+            "question_paths": [path.as_posix() for path in selection.question_paths],
+            "full_run_files": [path.as_posix() for path in selection.full_run_files],
+        },
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+
+
+def inherited_diff_selection(
+    base: str, head: str, repository_root: Path
+) -> DiffSelection | None:
+    """Read a matching parent-computed selection from the environment."""
+
+    raw = os.environ.get(DIFF_SELECTION_ENV)
+    if raw is None:
+        return None
+    try:
+        payload = json.loads(raw)
+        if not isinstance(payload, dict):
+            raise TypeError("selection must be an object")
+        if (
+            payload.get("repository_root") != os.fspath(repository_root.resolve())
+            or payload.get("base") != base
+            or payload.get("head") != head
+        ):
+            return None
+        raw_question_paths = payload.get("question_paths")
+        raw_full_run_files = payload.get("full_run_files")
+        if not isinstance(raw_question_paths, list) or not all(
+            isinstance(path, str) for path in raw_question_paths
+        ):
+            raise TypeError("question_paths must be an array of strings")
+        if not isinstance(raw_full_run_files, list) or not all(
+            isinstance(path, str) for path in raw_full_run_files
+        ):
+            raise TypeError("full_run_files must be an array of strings")
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise HarnessError(f"Invalid inherited diff selection: {exc}") from exc
+
+    question_paths = tuple(Path(path) for path in raw_question_paths)
+    full_run_files = tuple(Path(path) for path in raw_full_run_files)
+    if any(
+        path.is_absolute()
+        or ".." in path.parts
+        or (path != QUESTIONS_ROOT and QUESTIONS_ROOT not in path.parents)
+        for path in question_paths
+    ):
+        raise HarnessError("Invalid inherited diff selection: invalid question path")
+    if any(
+        path.is_absolute()
+        or ".." in path.parts
+        or QUESTIONS_ROOT in path.parents
+        or path == QUESTIONS_ROOT
+        for path in full_run_files
+    ):
+        raise HarnessError("Invalid inherited diff selection: invalid full-run path")
+    return DiffSelection(question_paths, full_run_files)
 
 
 def positive_integer(value: str) -> int:
@@ -306,17 +404,19 @@ def main(argv: Sequence[str] | None = None) -> int:
             if args.course_root is not None
             else git_repository_root(Path.cwd())
         )
-    except (OSError, subprocess.CalledProcessError) as exc:
-        parser.error(f"could not find the course Git repository: {exc}")
+    except (HarnessError, OSError) as exc:
+        parser.error(str(exc))
 
     try:
-        ignored_patterns = load_e2e_diff_ignore(repository_root / PYPROJECT_CONFIG)
-        changed_files = changed_files_between(args.base, args.head, repository_root)
-        question_paths = question_paths_from_changed_files(
-            changed_files, repository_root, ignored_patterns
+        selection = inherited_diff_selection(args.base, args.head, repository_root)
+        if selection is None:
+            selection = select_diff(args.base, args.head, repository_root)
+        selection_environment = serialize_diff_selection(
+            selection, args.base, args.head, repository_root
         )
     except (HarnessError, TypeError, ValueError) as exc:
         parser.error(str(exc))
+    question_paths = list(selection.question_paths)
     if not question_paths:
         print("No non-ignored changed questions; skipping end-to-end fuzz tests.")
         if args.shard_report is not None:
@@ -336,7 +436,13 @@ def main(argv: Sequence[str] | None = None) -> int:
                     fuzz_seed=args.fuzz_seed,
                     prairielearn=identity,
                 )
-            except (HarnessError, PackageNotFoundError, OSError) as exc:
+            except (
+                HarnessError,
+                PackageNotFoundError,
+                OSError,
+                TypeError,
+                ValueError,
+            ) as exc:
                 parser.error(f"unable to identify PrairieLearn for shard report: {exc}")
         return 0
     try:
@@ -344,13 +450,14 @@ def main(argv: Sequence[str] | None = None) -> int:
             ["diff", *raw_arguments],
             arguments=raw_arguments,
             course_root=repository_root,
+            extra_environment={DIFF_SELECTION_ENV: selection_environment},
         )
     except (HarnessError, OSError, TypeError, ValueError) as exc:
         parser.error(str(exc))
     if bootstrap_status is not None:
         return bootstrap_status
-    if question_paths == [QUESTIONS_ROOT]:
-        log_full_question_run(changed_files, ignored_patterns)
+    if selection.full_run_files and args.shard_report is None:
+        log_full_question_run(selection.full_run_files)
 
     fuzz_seed = args.fuzz_seed
     if fuzz_seed is None:
@@ -371,12 +478,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             ("--prairielearn-path", os.fspath(args.prairielearn_path))
         )
     runtime = active_runtime()
-    selected_version = (
-        runtime.identity.commit if runtime is not None else args.prairielearn_version
+    assert runtime is not None
+    replay_arguments = pin_prairielearn_version(
+        replay_arguments, runtime.identity.commit
     )
-    if selected_version is not None:
-        replay_arguments = pin_prairielearn_version(replay_arguments, selected_version)
-        test_arguments = pin_prairielearn_version(test_arguments, selected_version)
+    test_arguments = pin_prairielearn_version(test_arguments, runtime.identity.commit)
     if shard is not None:
         replay_arguments.extend(("--shard", str(shard)))
         test_arguments.extend(("--shard", str(shard)))

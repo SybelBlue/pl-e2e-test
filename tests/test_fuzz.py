@@ -8,12 +8,32 @@ import pytest
 
 from prairielearn_e2e import fuzz
 from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.runtime import PrairieLearnIdentity, RuntimeOptions
+from prairielearn_e2e.runtime import (
+    PrairieLearnIdentity,
+    RuntimeContext,
+    RuntimeOptions,
+)
 
 
 @pytest.fixture(autouse=True)
-def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: None)
+def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    bootstrapped = False
+    context = RuntimeContext(
+        PrairieLearnIdentity(
+            "https://example.test/PrairieLearn.git", "latest", "a" * 40
+        ),
+        tmp_path / "runtime",
+        None,
+    )
+
+    def bootstrap(*args: object, **kwargs: object) -> None:
+        nonlocal bootstrapped
+        bootstrapped = True
+
+    monkeypatch.setattr(fuzz, "bootstrap_command", bootstrap)
+    monkeypatch.setattr(
+        fuzz, "active_runtime", lambda: context if bootstrapped else None
+    )
 
 
 def test_seed_count_validation() -> None:
@@ -54,7 +74,7 @@ def test_runtime_option_abbreviations_are_not_consumed(
         == 0
     )
     assert "--prairielearn-v" in calls[0]
-    assert "--prairielearn-version" not in calls[0]
+    assert calls[0][:2] == ["--prairielearn-version", "a" * 40]
 
 
 def test_finds_changed_question_directories(tmp_path: Path) -> None:
@@ -235,6 +255,8 @@ def test_main_forwards_selected_questions_and_seed(
                 "custom settings.toml",
                 "--prairielearn-path",
                 "/tmp/prairielearn",
+                "--prairielearn-version",
+                "a" * 40,
                 "--seed-count",
                 "3",
                 "--fuzz-seed",
@@ -267,10 +289,42 @@ def test_full_run_reason_is_logged_only_after_bootstrap(
     assert "testing every question" not in capsys.readouterr().out
 
     monkeypatch.setattr(fuzz, "bootstrap_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        fuzz,
+        "active_runtime",
+        lambda: RuntimeContext(
+            PrairieLearnIdentity(
+                "https://example.test/PrairieLearn.git", "latest", "a" * 40
+            ),
+            tmp_path / "runtime",
+            None,
+        ),
+    )
     monkeypatch.setattr(fuzz, "run_tests", lambda *args, **kwargs: 0)
 
     assert fuzz.main(["--course-root", str(tmp_path)]) == 0
     assert capsys.readouterr().out.count("testing every question") == 1
+
+
+def test_inherited_diff_selection_skips_git_recomputation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    question = tmp_path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    selection = fuzz.DiffSelection((Path("questions/example"),))
+    monkeypatch.setenv(
+        fuzz.DIFF_SELECTION_ENV,
+        fuzz.serialize_diff_selection(selection, "main", "HEAD", tmp_path),
+    )
+    monkeypatch.setattr(
+        fuzz,
+        "changed_files_between",
+        lambda *args: pytest.fail("inherited selections must not rerun git diff"),
+    )
+    monkeypatch.setattr(fuzz, "run_tests", lambda *args, **kwargs: 0)
+
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 0
 
 
 def test_main_reports_invalid_pyproject(
@@ -333,6 +387,8 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
 
     assert calls == [
         [
+            "--prairielearn-version",
+            "a" * 40,
             "--seed-count",
             "2",
             "--fuzz-seed",
@@ -346,7 +402,10 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("Replay")
     )
-    assert replay == "Replay with: pl-e2e-test diff --fuzz-seed 9876"
+    assert replay == (
+        "Replay with: pl-e2e-test diff --fuzz-seed 9876 "
+        f"--prairielearn-version {'a' * 40}"
+    )
 
 
 def test_empty_diff_does_not_generate_a_seed(
@@ -430,6 +489,8 @@ def test_sharded_diff_forwards_shard_report(
     )
     assert calls == [
         [
+            "--prairielearn-version",
+            "a" * 40,
             "--shard",
             "1/3",
             "--shard-report",
