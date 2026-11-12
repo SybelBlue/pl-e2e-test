@@ -64,6 +64,28 @@ def test_remote_branch_tag_ambiguity_is_rejected(
         runtime.resolve_remote_selector("https://example.test/pl.git", "release")
 
 
+def test_remote_tag_resolution_only_accepts_an_exact_tag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        runtime,
+        "_remote_refs",
+        lambda url, patterns: {
+            "refs/heads/3.2.0": "a" * 40,
+            "refs/tags/3.2.0": "b" * 40,
+            "refs/tags/3.2.0^{}": "c" * 40,
+        },
+    )
+
+    assert runtime.resolve_remote_tag("https://example.test/pl.git", "3.2.0") == (
+        "c" * 40
+    )
+
+    monkeypatch.setattr(runtime, "_remote_refs", lambda url, patterns: {})
+    with pytest.raises(HarnessError, match="tag 'branch-only' was not found"):
+        runtime.resolve_remote_tag("https://example.test/pl.git", "branch-only")
+
+
 def test_remote_missing_selector_and_network_failure_are_not_cached_fallbacks(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -115,6 +137,9 @@ def test_local_selector_uses_local_head_without_fetching(tmp_path: Path) -> None
     assert runtime.resolve_local_selector(tmp_path, "release") == commit
     assert runtime.resolve_local_selector(tmp_path, "v1") == commit
     assert runtime.resolve_local_selector(tmp_path, commit) == commit
+    assert runtime.resolve_local_tag(tmp_path, "v1") == commit
+    with pytest.raises(HarnessError, match="tag 'release' was not found"):
+        runtime.resolve_local_tag(tmp_path, "release")
 
 
 def test_missing_local_repository_reports_the_path(tmp_path: Path) -> None:

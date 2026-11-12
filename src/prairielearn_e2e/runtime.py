@@ -158,6 +158,18 @@ def resolve_remote_selector(url: str, selector: str) -> str:
     raise HarnessError(f"PrairieLearn selector {selector!r} was not found in {url}")
 
 
+def resolve_remote_tag(url: str, tag: str) -> str:
+    """Resolve one exact remote tag without accepting a same-named branch."""
+
+    tag_ref = f"refs/tags/{tag}"
+    peeled_tag_ref = f"{tag_ref}^{{}}"
+    refs = _remote_refs(url, (tag_ref, peeled_tag_ref))
+    commit = refs.get(peeled_tag_ref) or refs.get(tag_ref)
+    if commit is None:
+        raise HarnessError(f"PrairieLearn tag {tag!r} was not found in {url}")
+    return commit
+
+
 def _local_revision(repository: Path, revision: str) -> str | None:
     result = _run_git(
         ["rev-parse", "--verify", f"{revision}^{{commit}}"],
@@ -203,6 +215,16 @@ def resolve_local_selector(repository: Path, selector: str) -> str:
     raise HarnessError(
         f"PrairieLearn selector {selector!r} was not found in {repository}"
     )
+
+
+def resolve_local_tag(repository: Path, tag: str) -> str:
+    """Resolve one exact tag in an authoritative local repository."""
+
+    repository = repository.resolve()
+    commit = _local_revision(repository, f"refs/tags/{tag}")
+    if commit is None:
+        raise HarnessError(f"PrairieLearn tag {tag!r} was not found in {repository}")
+    return commit
 
 
 def _local_source_url(repository: Path) -> str:

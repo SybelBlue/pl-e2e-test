@@ -4,7 +4,7 @@ from typing import cast
 import pytest
 
 from prairielearn_e2e import load_config, pytest_plugin
-from prairielearn_e2e.config import DEFAULT_CONFIG
+from prairielearn_e2e.config import DEFAULT_CONFIG, set_prairielearn_version
 from prairielearn_e2e.errors import HarnessError
 from prairielearn_e2e.html_checks import (
     non_gradable_answer_names,
@@ -49,6 +49,46 @@ def test_omitted_settings_keep_defaults_and_empty_lists_disable(tmp_path: Path) 
     assert config.non_gradable_answer_selectors == ()
     path.write_text('[project]\nname = "course"\n')
     assert load_config(path) == DEFAULT_CONFIG
+
+
+def test_set_prairielearn_version_preserves_existing_toml(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text(
+        "# Course configuration\n"
+        "[project]\n"
+        'name = "example"\n\n'
+        "[tool.pl-e2e-test]\n"
+        'prairielearnVersion = "2.0.0" # keep this comment\n'
+        'nonGradableSelectors = ["custom-display"]\n',
+        encoding="utf-8",
+    )
+
+    assert set_prairielearn_version("3.2.0", course_root=tmp_path) == path
+
+    contents = path.read_text(encoding="utf-8")
+    assert "# Course configuration" in contents
+    assert 'prairielearnVersion = "3.2.0" # keep this comment' in contents
+    assert 'nonGradableSelectors = ["custom-display"]' in contents
+    assert load_config(path).prairielearn_version == "3.2.0"
+
+
+def test_set_prairielearn_version_adds_the_missing_tables(tmp_path: Path) -> None:
+    path = tmp_path / "settings.toml"
+    path.write_text('[project]\nname = "example"\n', encoding="utf-8")
+
+    assert set_prairielearn_version("a" * 40, path) == path
+
+    assert load_config(path).prairielearn_version == "a" * 40
+    assert "[tool.pl-e2e-test]" in path.read_text(encoding="utf-8")
+
+
+def test_set_prairielearn_version_requires_an_existing_toml(tmp_path: Path) -> None:
+    path = tmp_path / "pyproject.toml"
+
+    with pytest.raises(FileNotFoundError):
+        set_prairielearn_version("a" * 40, course_root=tmp_path)
+
+    assert not path.exists()
 
 
 @pytest.mark.parametrize(

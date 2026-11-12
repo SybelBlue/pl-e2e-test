@@ -125,6 +125,78 @@ def test_instances_clear_cache_is_a_standalone_action(
     assert str(cache_root) in rendered
 
 
+def test_instances_set_writes_a_full_commit_without_remote_access(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text('[project]\nname = "course"\n', encoding="utf-8")
+    commit = "A" * 40
+    monkeypatch.setattr(
+        instances,
+        "installed_prairielearn_source",
+        lambda root: pytest.fail("full commits do not require remote validation"),
+    )
+
+    assert instances.main(["--course-root", str(tmp_path), f"--set={commit}"]) == 0
+
+    contents = config_path.read_text(encoding="utf-8")
+    assert f'prairielearnVersion = "{commit.lower()}"' in contents
+    rendered = inventory.getvalue()
+    assert "Set tool.pl-e2e-test.prairielearnVersion" in rendered
+    assert commit.lower() in rendered
+
+
+def test_instances_set_validates_and_writes_a_release_tag(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    config_path.write_text(
+        '[tool.pl-e2e-test]\nprairielearnVersion = "2.0.0"\n', encoding="utf-8"
+    )
+    calls: list[tuple[str, str]] = []
+
+    def resolve(url: str, tag: str) -> str:
+        calls.append((url, tag))
+        return "d" * 40
+
+    monkeypatch.setattr(instances, "resolve_remote_tag", resolve)
+
+    assert instances.main(["--course-root", str(tmp_path), "--set", "3.2.0"]) == 0
+
+    assert calls == [("https://example.test/PrairieLearn.git", "3.2.0")]
+    assert 'prairielearnVersion = "3.2.0"' in config_path.read_text(encoding="utf-8")
+    assert "commit " + ("d" * 40) in inventory.getvalue()
+
+
+def test_instances_set_rejects_branches_without_changing_toml(
+    monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
+) -> None:
+    config_path = tmp_path / "pyproject.toml"
+    original = '[tool.pl-e2e-test]\nprairielearnVersion = "2.0.0"\n'
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(
+        instances,
+        "resolve_remote_tag",
+        lambda *args: pytest.fail("non-release names must be rejected locally"),
+    )
+
+    with pytest.raises(SystemExit) as error:
+        instances.main(["--course-root", str(tmp_path), "--set", "main"])
+
+    assert error.value.code == 2
+    assert config_path.read_text(encoding="utf-8") == original
+
+
+def test_instances_set_requires_an_existing_config(
+    inventory: io.StringIO, tmp_path: Path
+) -> None:
+    with pytest.raises(SystemExit) as error:
+        instances.main(["--course-root", str(tmp_path), "--set", "a" * 40])
+
+    assert error.value.code == 2
+    assert not (tmp_path / "pyproject.toml").exists()
+
+
 def test_instances_rejects_refresh_with_a_local_override(
     monkeypatch: pytest.MonkeyPatch, inventory: io.StringIO, tmp_path: Path
 ) -> None:
