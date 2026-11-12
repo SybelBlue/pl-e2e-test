@@ -20,7 +20,7 @@ from .discovery import QuestionCase, discover_questions, variant_seeds
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import ShardReportRecorder, serialize_pytest_report
-from .runtime import active_runtime, current_identity
+from .runtime import active_runtime, current_identity, runtime_matches_selector
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
@@ -112,11 +112,18 @@ def pytest_configure(config: pytest.Config) -> None:
     global _active_recorder
 
     selected_version = cast(str | None, config.getoption("prairielearn_version"))
-    if selected_version is not None and active_runtime() is None:
-        raise pytest.UsageError(
-            "--prairielearn-version requires the pl-e2e-test launcher so the "
-            "selected PrairieLearn Python package and elements can be activated"
-        )
+    runtime = active_runtime()
+    if selected_version is not None:
+        if runtime is None:
+            raise pytest.UsageError(
+                "--prairielearn-version requires the pl-e2e-test launcher so the "
+                "selected PrairieLearn Python package and elements can be activated"
+            )
+        if not runtime_matches_selector(runtime, selected_version):
+            raise pytest.UsageError(
+                f"active PrairieLearn runtime {runtime.identity.commit} does not "
+                f"match requested selector {selected_version!r}"
+            )
 
     expected_error_audit = ExpectedErrorAudit()
     config.stash[_EXPECTED_ERROR_AUDIT_KEY] = expected_error_audit

@@ -355,3 +355,44 @@ def test_active_runtime_prevents_recursive_bootstrap(
     monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
 
     assert runtime.bootstrap_command([], arguments=[], course_root=tmp_path) is None
+
+
+@pytest.mark.parametrize("selector", ["release", "b" * 40])
+def test_active_runtime_rejects_a_different_requested_selector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, selector: str
+) -> None:
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python" / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/pl.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+
+    with pytest.raises(HarnessError, match="does not match requested selector"):
+        runtime.bootstrap_command(
+            ["--prairielearn-version", selector],
+            arguments=["--prairielearn-version", selector],
+            course_root=tmp_path,
+        )
+
+
+def test_active_runtime_accepts_its_exact_commit_selector(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    (tmp_path / "python").mkdir()
+    (tmp_path / "python" / "pyproject.toml").write_text("[project]\n")
+    (tmp_path / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(tmp_path))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/pl.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+
+    assert (
+        runtime.bootstrap_command(
+            ["--prairielearn-version", "a" * 40],
+            arguments=["--prairielearn-version", "a" * 40],
+            course_root=tmp_path,
+        )
+        is None
+    )

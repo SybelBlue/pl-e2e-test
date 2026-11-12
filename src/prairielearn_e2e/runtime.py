@@ -245,6 +245,32 @@ def resolve_identity(options: RuntimeOptions) -> PrairieLearnIdentity:
     return PrairieLearnIdentity(url=url, selector=options.selector, commit=commit)
 
 
+def runtime_matches_selector(runtime: RuntimeContext, selector: str) -> bool:
+    """Return whether *selector* denotes the already-active runtime."""
+
+    return selector == runtime.identity.selector or (
+        _FULL_COMMIT.fullmatch(selector) is not None
+        and selector.lower() == runtime.identity.commit
+    )
+
+
+def _validate_active_runtime(runtime: RuntimeContext, options: RuntimeOptions) -> None:
+    if options.prairielearn_path is not None:
+        requested = resolve_identity(options)
+        matches = (
+            requested.url == runtime.identity.url
+            and requested.commit == runtime.identity.commit
+        )
+    else:
+        matches = runtime_matches_selector(runtime, options.selector)
+    if not matches:
+        raise HarnessError(
+            "Active PrairieLearn runtime "
+            f"{runtime.identity.selector!r}@{runtime.identity.commit} does not match "
+            f"requested selector {options.selector!r}"
+        )
+
+
 def _uv_project_root(course_root: Path) -> Path:
     candidates = (course_root, Path.cwd().resolve())
     for candidate in candidates:
@@ -267,10 +293,12 @@ def bootstrap_command(
 ) -> int | None:
     """Run *command* in the selected uv overlay, or return None when active."""
 
-    if active_runtime() is not None:
+    options = runtime_options(arguments, course_root=course_root)
+    inherited = active_runtime()
+    if inherited is not None:
+        _validate_active_runtime(inherited, options)
         return None
     caller_cwd = Path.cwd().resolve()
-    options = runtime_options(arguments, course_root=course_root)
     identity = resolve_identity(options)
     source = PrairieLearnSource(identity.url, identity.commit)
     uv = shutil.which("uv")

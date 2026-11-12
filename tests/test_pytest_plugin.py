@@ -117,6 +117,24 @@ def test_direct_pytest_rejects_unactivated_prairielearn_version() -> None:
         pytest_plugin.pytest_configure(cast(pytest.Config, config))
 
 
+def test_direct_pytest_rejects_selector_mismatched_with_active_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    (runtime_root / "python").mkdir(parents=True)
+    (runtime_root / "python" / "pyproject.toml").write_text("[project]\n")
+    (runtime_root / "elements").mkdir()
+    monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
+    monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
+    monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")
+    monkeypatch.setenv("PL_E2E_RUNTIME_COMMIT", "a" * 40)
+    config = FakeConfig(None)
+    config.options["prairielearn_version"] = "b" * 40
+
+    with pytest.raises(pytest.UsageError, match="does not match requested selector"):
+        pytest_plugin.pytest_configure(cast(pytest.Config, config))
+
+
 def test_shard_report_identity_failure_is_a_usage_error(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
