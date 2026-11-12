@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import argparse
 import hashlib
 import json
 import os
-import sys
+import re
 import tempfile
 import time
+import warnings as warnings_module
 import xml.etree.ElementTree as ET
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Sequence
@@ -19,12 +19,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from rich.progress import BarColumn, Progress, TaskProgressColumn, TextColumn
+from rich.text import Text
 
 from ._git import _FULL_COMMIT
 from .discovery import LIFECYCLE_METHODS
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .runtime import PrairieLearnIdentity
 from .sharding import Shard
+from .ui import CliContext
 
 REPORT_SCHEMA_VERSION = 3
 REPORT_GLOB = "*.pl-e2e-report.json"
@@ -586,33 +589,245 @@ def _summary(results: Sequence[ItemResult]) -> str:
     return ", ".join(parts) if parts else "no tests ran"
 
 
-def _print_terminal(results: Sequence[ItemResult], warnings: Sequence[str]) -> None:
+def _print_terminal(
+    results: Sequence[ItemResult],
+    warnings: Sequence[str],
+    *,
+    context: CliContext | None = None,
+) -> None:
+    ui = context or CliContext()
     for result in results:
-        if result.outcome not in {"failed", "error"}:
+        failed = result.outcome in {"failed", "error"}
+        if failed:
+            ui.out.rule(
+                Text.assemble(
+                    (result.outcome.upper(), "bold red"), f" {result.nodeid}"
+                )
+            )
+            if result.detail:
+                ui.out.print(result.detail, markup=False)
+        elif ui.verbose < 2:
             continue
-        print(f"{'=' * 20} {result.outcome.upper()} {result.nodeid} {'=' * 20}")
-        print(result.detail)
         for heading, content in result.sections:
-            print(f"-------------------- {heading} --------------------")
-            print(content)
-    if warnings:
-        print("==================== warnings summary ====================")
+            ui.out.rule(heading)
+            ui.out.print(content, markup=False)
+    if warnings and ui.quiet == 0:
+        ui.out.rule(Text("warnings summary", style="bold yellow"))
         for warning in warnings:
-            print(warning)
+            ui.out.print(warning, markup=False)
     noteworthy = [
         result
         for result in results
         if result.outcome in {"failed", "error", "skipped", "xfailed", "xpassed"}
     ]
-    if noteworthy:
-        print("==================== short test summary info ====================")
+    if noteworthy and ui.quiet < 2:
+        ui.out.rule("short test summary info")
         for result in noteworthy:
-            print(f"{result.outcome.upper():8} {result.nodeid}")
+            style = (
+                "bold red"
+                if result.outcome in {"failed", "error"}
+                else "bold yellow"
+            )
+            ui.out.print(
+                Text.assemble(
+                    (f"{result.outcome.upper():8}", style), f" {result.nodeid}"
+                )
+            )
     duration = sum(result.duration for result in results)
-    print(
-        f"==================== {_summary(results)}; combined test time: {duration:.2f}s "
-        "===================="
-    )
+    if ui.quiet < 2:
+        failed = any(result.outcome in {"failed", "error"} for result in results)
+        ui.out.rule(
+            Text(
+                f"{_summary(results)}; combined test time: {duration:.2f}s",
+                style="bold red" if failed else "bold green",
+            )
+        )
+
+
+_LIFECYCLE_NODEID = re.compile(
+    r"::test_question_(?:generate|prepare|render|grade)\[(?P<variant>.*)\]$"
+)
+
+
+def _variant_label(nodeid: str) -> str:
+    match = _LIFECYCLE_NODEID.search(nodeid)
+    return match.group("variant") if match is not None else nodeid
+
+
+class NativeReporter:
+    """Collect pytest events and render the pl-e2e-test terminal interface."""
+
+    def __init__(self, context: CliContext) -> None:
+        self.context = context
+        self.nodeids: list[str] = []
+        self.reports: list[dict[str, Any]] = []
+        self.collection_errors: list[dict[str, Any]] = []
+        self.warning_messages: list[str] = []
+        self.internal_errors: list[str] = []
+        self.interrupted: list[str] = []
+        self.completed: set[str] = set()
+        self.variant_totals: Counter[str] = Counter()
+        self.variant_completed: Counter[str] = Counter()
+        self.variant_outcomes: dict[str, list[str]] = defaultdict(list)
+        self.progress: Progress | None = None
+        self.progress_task: int | None = None
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_configure(self, config: pytest.Config) -> None:
+        terminal = config.pluginmanager.get_plugin("terminalreporter")
+        if terminal is not None:
+            config.pluginmanager.unregister(terminal)
+
+    def pytest_collection_finish(self, session: pytest.Session) -> None:
+        self.nodeids = [item.nodeid for item in session.items]
+        self.variant_totals.update(_variant_label(nodeid) for nodeid in self.nodeids)
+        if self.context.quiet:
+            return
+        total = len(self.nodeids)
+        if self.context.out.is_terminal:
+            self.progress = Progress(
+                TextColumn("{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                console=self.context.out,
+            )
+            self.progress.start()
+            self.progress_task = self.progress.add_task(
+                self._progress_description(), total=total
+            )
+        else:
+            noun = "test" if total == 1 else "tests"
+            self.context.out.print(f"Running {total} {noun}", markup=False)
+
+    def _progress_description(self) -> str:
+        phases: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for report in self.reports:
+            phases[str(report.get("nodeid", ""))].append(report)
+        outcomes = Counter(
+            _item_result(nodeid, node_phases).outcome
+            for nodeid, node_phases in phases.items()
+            if nodeid in self.completed
+        )
+        counts = " ".join(
+            f"{outcomes[name]} {name}"
+            for name in ("failed", "error", "passed", "skipped", "xfailed", "xpassed")
+            if outcomes[name]
+        )
+        completed = len(self.completed)
+        total = len(self.nodeids)
+        return f"Tests {completed}/{total}" + (f" — {counts}" if counts else "")
+
+    def _complete(self, nodeid: str) -> None:
+        if nodeid in self.completed:
+            return
+        self.completed.add(nodeid)
+        phases = [report for report in self.reports if report.get("nodeid") == nodeid]
+        result = _item_result(nodeid, phases)
+        label = _variant_label(nodeid)
+        self.variant_completed[label] += 1
+        self.variant_outcomes[label].append(result.outcome)
+        if self.progress is not None and self.progress_task is not None:
+            self.progress.update(
+                self.progress_task,
+                description=self._progress_description(),
+                completed=len(self.completed),
+            )
+        if self.context.verbose >= 2:
+            self.context.out.print(
+                Text.assemble(
+                    (result.outcome.upper(), _outcome_style(result.outcome)),
+                    f" {nodeid}",
+                )
+            )
+        elif (
+            self.context.verbose == 1
+            and self.variant_completed[label] == self.variant_totals[label]
+        ):
+            outcomes = self.variant_outcomes[label]
+            outcome = next(
+                (
+                    name
+                    for name in ("error", "failed", "xpassed", "xfailed", "skipped")
+                    if name in outcomes
+                ),
+                "passed",
+            )
+            self.context.out.print(
+                Text.assemble(
+                    (outcome.upper(), _outcome_style(outcome)), f" {label}"
+                )
+            )
+
+    def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
+        self.reports.append(serialize_pytest_report(report))
+        if report.when == "teardown" or report.nodeid not in self.nodeids:
+            self._complete(report.nodeid)
+
+    def pytest_collectreport(self, report: pytest.CollectReport) -> None:
+        if report.failed:
+            self.collection_errors.append(serialize_pytest_report(report))
+
+    def pytest_warning_recorded(
+        self,
+        warning_message: warnings_module.WarningMessage,
+        when: str,
+        nodeid: str,
+        location: tuple[str, int, str] | None,
+    ) -> None:
+        del when, nodeid, location
+        self.warning_messages.append(str(warning_message.message))
+
+    def pytest_internalerror(self, excrepr: object, excinfo: object) -> None:
+        del excinfo
+        self.internal_errors.append(str(excrepr))
+
+    def pytest_keyboard_interrupt(self, excinfo: object) -> None:
+        self.interrupted.append(str(excinfo))
+
+    @pytest.hookimpl(trylast=True)
+    def pytest_sessionfinish(self, session: pytest.Session, exitstatus: int) -> None:
+        if self.progress is not None:
+            if self.progress_task is not None:
+                self.progress.update(
+                    self.progress_task,
+                    description=self._progress_description(),
+                    completed=len(self.completed),
+                )
+            self.progress.stop()
+        phases: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        ordered = list(self.nodeids)
+        for report in self.reports:
+            nodeid = str(report.get("nodeid", ""))
+            phases[nodeid].append(report)
+            if nodeid and nodeid not in ordered:
+                ordered.append(nodeid)
+        results = [_item_result(nodeid, phases.get(nodeid, ())) for nodeid in ordered]
+        session_report: dict[str, Any] = {
+            "shard": {"index": 1, "count": 1},
+            "suite": {"selected_nodeids": ordered},
+            "collection_errors": self.collection_errors,
+            "internal_errors": self.internal_errors,
+            "interrupted": self.interrupted,
+            "exit_status": int(session.exitstatus),
+        }
+        results.extend(
+            _session_errors(
+                [session_report], {result.nodeid: result for result in results}
+            )
+        )
+        _print_terminal(
+            results,
+            sorted(set(self.warning_messages)),
+            context=self.context,
+        )
+
+
+def _outcome_style(outcome: str) -> str:
+    if outcome in {"failed", "error"}:
+        return "bold red"
+    if outcome == "passed":
+        return "bold green"
+    return "bold yellow"
 
 
 def _failure_message(detail: str, fallback: str) -> str:
@@ -734,7 +949,12 @@ def _write_junit(path: Path, results: Sequence[ItemResult]) -> None:
                 pass
 
 
-def merge_reports(inputs: Sequence[Path], junitxml: Path) -> int:
+def merge_reports(
+    inputs: Sequence[Path],
+    junitxml: Path,
+    *,
+    context: CliContext | None = None,
+) -> int:
     """Validate and merge shard reports, returning a process exit status."""
 
     report_paths = _report_paths(inputs)
@@ -778,24 +998,17 @@ def merge_reports(inputs: Sequence[Path], junitxml: Path) -> int:
             if isinstance(warning, dict) and warning.get("message")
         }
     )
-    _print_terminal(results, warnings)
+    _print_terminal(results, warnings, context=context)
     _write_junit(junitxml, results)
     return int(any(result.outcome in {"failed", "error"} for result in results))
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="pl-e2e-test reports",
-        description="Merge pl-e2e-test shard reports into one terminal and JUnit report.",
-    )
-    parser.add_argument("reports", nargs="+", type=Path)
-    parser.add_argument("--junitxml", type=Path, default=Path("pl-e2e-results.xml"))
-    args = parser.parse_args(argv)
-    try:
-        return merge_reports(args.reports, args.junitxml)
-    except (OSError, ReportError) as exc:
-        print(f"pl-e2e-test reports: error: {exc}", file=sys.stderr)
-        return 2
+    """Compatibility wrapper around the unified Cyclopts application."""
+
+    from .cli import main as cli_main
+
+    return cli_main(["reports", *(argv or ())])
 
 
 if __name__ == "__main__":

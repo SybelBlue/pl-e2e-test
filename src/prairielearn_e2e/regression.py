@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import subprocess
@@ -28,10 +27,10 @@ def _variant_seed(value: str) -> int:
         or not value.isdecimal()
         or (len(value) > 1 and value.startswith("0"))
     ):
-        raise argparse.ArgumentTypeError("must be an integer between 0 and 4294967295")
+        raise ValueError("must be an integer between 0 and 4294967295")
     seed = int(value)
     if seed >= 2**32:
-        raise argparse.ArgumentTypeError("must be an integer between 0 and 4294967295")
+        raise ValueError("must be an integer between 0 and 4294967295")
     return seed
 
 
@@ -95,34 +94,25 @@ def add_regression_seed(course_root: Path, question_path: Path, seed: int) -> bo
     return True
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="pl-e2e-test add-seed", description=__doc__)
-    parser.add_argument("question_path", type=Path)
-    parser.add_argument("variant_seed", type=_variant_seed)
-    parser.add_argument("--course-root", type=Path)
-    args = parser.parse_args(argv)
+def record_regression_seed(
+    question_path: Path, variant_seed: str, *, course_root: Path | None = None
+) -> tuple[bool, int, Path]:
+    """Validate and record a CLI seed, returning change state and output path."""
 
-    try:
-        course_root = (
-            args.course_root.resolve()
-            if args.course_root is not None
-            else _git_root(Path.cwd())
-        )
-        changed = add_regression_seed(
-            course_root, args.question_path, args.variant_seed
-        )
-    except (OSError, subprocess.CalledProcessError, ValueError) as exc:
-        parser.error(str(exc))
-
+    seed = _variant_seed(variant_seed)
+    root = course_root.resolve() if course_root is not None else _git_root(Path.cwd())
+    changed = add_regression_seed(root, question_path, seed)
     config_path = (
-        args.question_path / ".question-e2e.json"
-        if not args.question_path.is_absolute()
-        else args.question_path.resolve() / ".question-e2e.json"
+        question_path / ".question-e2e.json"
+        if not question_path.is_absolute()
+        else question_path.resolve() / ".question-e2e.json"
     )
-    if changed:
-        print(f"Added regression seed {args.variant_seed} to {config_path}")
-    else:
-        print(
-            f"Regression seed {args.variant_seed} is already recorded in {config_path}"
-        )
-    return 0
+    return changed, seed, config_path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Compatibility wrapper around the unified Cyclopts application."""
+
+    from .cli import main as cli_main
+
+    return cli_main(["add-seed", *(argv or ())])

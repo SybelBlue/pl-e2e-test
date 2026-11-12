@@ -69,7 +69,14 @@ def smoke(artifact: Path, version: str) -> None:
             if not callable(module.run_parallel):
                 raise TypeError(f"{artifact}: missing run_parallel API")
             help_result = subprocess.run(
-                [sys.executable, "-m", IMPORT_NAME, "parallel", "--help"],
+                [
+                    sys.executable,
+                    "-m",
+                    IMPORT_NAME,
+                    "parallel",
+                    "run",
+                    "--help",
+                ],
                 cwd=temporary,
                 env={**os.environ, "PYTHONPATH": os.fspath(target)},
                 capture_output=True,
@@ -78,6 +85,16 @@ def smoke(artifact: Path, version: str) -> None:
             )
             if "--shard-count" not in help_result.stdout:
                 raise RuntimeError(f"{artifact}: missing parallel command")
+            version_result = subprocess.run(
+                [sys.executable, "-m", IMPORT_NAME, "--version"],
+                cwd=temporary,
+                env={**os.environ, "PYTHONPATH": os.fspath(target)},
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            if version_result.stdout.strip() != f"{PROJECT_NAME} {version}":
+                raise RuntimeError(f"{artifact}: incorrect CLI version output")
             console_scripts = {
                 entry_point.name: entry_point.value
                 for entry_point in distribution.entry_points

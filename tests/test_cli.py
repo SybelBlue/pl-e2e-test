@@ -1,91 +1,176 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
 from importlib.metadata import version
+from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import cli
+from prairielearn_e2e import cli, runner
 
 
-def _stub(calls: list[Sequence[str]], result: int = 0):
-    def _main(argv: Sequence[str]) -> int:
-        calls.append(list(argv))
-        return result
+def test_bare_invocation_prints_help(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main([]) == 0
 
-    return _main
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Usage: pl-e2e-test COMMAND [OPTIONS]" in captured.out
+    for command in (
+        "run",
+        "diff",
+        "parallel",
+        "add-seed",
+        "reports",
+        "instances",
+        "version",
+        "cache",
+        "help",
+    ):
+        assert command in captured.out
+
+
+@pytest.mark.parametrize("flag", ["-V", "--version"])
+def test_distribution_version_is_a_global_information_flag(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert cli.main([flag]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == f"pl-e2e-test {version('pl-e2e-test')}\n"
+    assert captured.err == ""
+
+
+def test_project_version_reads_configuration_without_resolving_it(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        '[tool.pl-e2e-test]\nprairielearnVersion = "release"\n',
+        encoding="utf-8",
+    )
+
+    assert cli.main(["version", "--course-root", str(tmp_path)]) == 0
+    assert capsys.readouterr().out == "prairielearn release\n"
+
+
+def test_nested_help_uses_the_unified_command_tree(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["help", "parallel", "run"]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "Usage: pl-e2e-test parallel run [OPTIONS]" in captured.out
+    assert "--shard-count" in captured.out
+
+
+def test_unknown_command_has_uv_style_error_and_suggestion(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["rn"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "error: Unknown command" in captured.err
+    assert 'tip: Did you mean "run"?' in captured.err
+    assert "Usage:" in captured.err
+
+
+def test_native_and_pytest_arguments_are_separated_exactly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[list[str], tuple[str, ...], Path | None]] = []
+
+    def fake_run(
+        arguments: list[str] | tuple[str, ...],
+        *,
+        pytest_args: tuple[str, ...],
+        course_root: Path | None,
+        context: object,
+    ) -> int:
+        del context
+        calls.append((list(arguments), pytest_args, course_root))
+        return 7
+
+    monkeypatch.setattr(runner, "run_tests", fake_run)
+
+    assert (
+        cli.main(
+            [
+                "run",
+                "--course-root",
+                str(tmp_path),
+                "--question-path",
+                "questions/example",
+                "--",
+                "-m",
+                "render",
+                "-x",
+            ]
+        )
+        == 7
+    )
+    assert calls == [
+        (
+            [
+                "--course-root",
+                str(tmp_path),
+                "--seed-count",
+                "3",
+                "--question-path",
+                "questions/example",
+            ],
+            ("-m", "render", "-x"),
+            tmp_path,
+        )
+    ]
+
+
+def test_pytest_argument_without_boundary_is_a_cli_error(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert cli.main(["run", "-k", "sample"]) == 2
+    assert "pytest arguments must follow `--`" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
-    "command", ["diff", "add-seed", "reports", "parallel", "instances"]
+    "pytest_option", ["-q", "-vv", "--tb=short", "-rA", "--color=yes", "-s"]
 )
-def test_dispatches_known_commands_to_their_module(
-    monkeypatch: pytest.MonkeyPatch, command: str
+def test_pytest_presentation_options_point_to_native_flags(
+    pytest_option: str, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list[Sequence[str]] = []
-    monkeypatch.setitem(cli._COMMANDS, command, _stub(calls, result=3))
+    assert cli.main(["run", "--", pytest_option]) == 2
+    error = capsys.readouterr().err
+    assert "pytest presentation option" in error
+    assert "global --quiet, --verbose, and --color" in error
 
-    assert cli.main([command, "--example", "value"]) == 3
-    assert calls == [["--example", "value"]]
 
-
-def test_no_command_falls_through_to_the_test_runner(
+@pytest.mark.parametrize("pytest_option", ["--help", "--version"])
+def test_explicit_pytest_information_flags_do_not_bootstrap(
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[Sequence[str]] = []
-    monkeypatch.setattr(cli, "_run", _stub(calls))
-
-    assert cli.main(["--question-path", "questions/example", "-k", "sample"]) == 0
-    assert calls == [["--question-path", "questions/example", "-k", "sample"]]
-
-
-def test_bare_invocation_falls_through_to_the_test_runner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls: list[Sequence[str]] = []
-    monkeypatch.setattr(cli, "_run", _stub(calls))
-
-    assert cli.main([]) == 0
-    assert calls == [[]]
-
-
-def test_version_command_prints_the_installed_version(
+    pytest_option: str,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert cli.main(["version"]) == 0
-    assert capsys.readouterr().out == f"pl-e2e-test {version('pl-e2e-test')}\n"
+    def fail_bootstrap(*args: object, **kwargs: object) -> None:
+        raise AssertionError("bootstrap must not be called")
+
+    monkeypatch.setattr(runner, "bootstrap_command", fail_bootstrap)
+
+    assert cli.main(["run", "--", pytest_option]) == 0
+    output = capsys.readouterr().out
+    assert "pytest" in output.lower()
 
 
-def test_help_command_with_no_argument_prints_top_level_help(
+def test_quiet_and_verbose_are_mutually_exclusive(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    assert cli.main(["help"]) == 0
-    out = capsys.readouterr().out
-    assert "Commands:" in out
-    for command in (
-        "diff",
-        "add-seed",
-        "reports",
-        "parallel",
-        "instances",
-        "version",
-        "help",
-    ):
-        assert command in out
+    assert cli.main(["run", "-q", "-v"]) == 2
+    assert "cannot be used together" in capsys.readouterr().err
 
 
-def test_help_command_delegates_to_a_known_subcommand(
-    monkeypatch: pytest.MonkeyPatch,
+def test_help_color_policy(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    calls: list[Sequence[str]] = []
-    monkeypatch.setitem(cli._SUBCOMMANDS, "diff", _stub(calls))
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    assert cli.main(["--color", "always", "--help"]) == 0
+    assert "\x1b[" in capsys.readouterr().out
 
-    assert cli.main(["help", "diff"]) == 0
-    assert calls == [["--help"]]
-
-
-def test_help_command_with_unknown_argument_prints_top_level_help(
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    assert cli.main(["help", "not-a-command"]) == 0
-    assert "Commands:" in capsys.readouterr().out
+    assert cli.main(["--color", "never", "--help"]) == 0
+    assert "\x1b[" not in capsys.readouterr().out
