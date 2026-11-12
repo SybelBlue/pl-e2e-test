@@ -143,6 +143,7 @@ def test_runtime_options_default_latest_and_cli_override(tmp_path: Path) -> None
 def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    caller_cwd = Path.cwd()
     options = runtime.RuntimeOptions(tmp_path, None, "latest", None)
     identity = runtime.PrairieLearnIdentity(
         "https://example.test/PrairieLearn.git", "latest", "a" * 40
@@ -201,10 +202,10 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     ]
     assert kwargs["env"]["PL_E2E_RUNTIME_COMMIT"] == "a" * 40
     assert kwargs["env"]["PL_E2E_RUNTIME_ROOT"] == str(tmp_path / "runtime")
-    assert kwargs["cwd"] == tmp_path
+    assert kwargs["cwd"] == caller_cwd
 
 
-def test_bootstrap_absolutizes_paths_before_changing_working_directory(
+def test_bootstrap_preserves_relative_paths_and_callers_working_directory(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     caller = tmp_path / "caller"
@@ -215,7 +216,7 @@ def test_bootstrap_absolutizes_paths_before_changing_working_directory(
     identity = runtime.PrairieLearnIdentity(
         "https://example.test/PrairieLearn.git", "latest", "a" * 40
     )
-    calls: list[list[str]] = []
+    calls: list[tuple[list[str], dict[str, Any]]] = []
 
     class FakeRepository:
         def __init__(self, source: object) -> None:
@@ -234,7 +235,7 @@ def test_bootstrap_absolutizes_paths_before_changing_working_directory(
             return MaterializedRuntime(python_path, elements_path)
 
     def fake_run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        calls.append(command)
+        calls.append((command, kwargs))
         return subprocess.CompletedProcess(command, 0)
 
     monkeypatch.setattr(runtime, "runtime_options", lambda *a, **k: options)
@@ -259,18 +260,10 @@ def test_bootstrap_absolutizes_paths_before_changing_working_directory(
         runtime.bootstrap_command(command, arguments=command, course_root=course) == 0
     )
 
-    forwarded = calls[0][calls[0].index("prairielearn_e2e") + 1 :]
-    assert forwarded == [
-        "diff",
-        "--course-root",
-        str(course),
-        f"--config={caller / 'ci/e2e.toml'}",
-        "--prairielearn-path",
-        str(caller / "PrairieLearn"),
-        "--shard-report",
-        str(caller / "reports/shard.json"),
-        f"--junitxml={caller / 'reports/results.xml'}",
-    ]
+    launched, kwargs = calls[0]
+    forwarded = launched[launched.index("prairielearn_e2e") + 1 :]
+    assert forwarded == command
+    assert kwargs["cwd"] == caller
 
 
 @pytest.mark.parametrize(("returncode", "expected"), [(-2, 130), (-15, 143)])

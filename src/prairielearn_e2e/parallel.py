@@ -139,6 +139,8 @@ def run_parallel(
         output_path = root / output_path
     bootstrap_arguments = [
         "parallel",
+        "--course-root",
+        os.fspath(root),
         "--shard-count",
         str(shard_count),
     ]
@@ -289,6 +291,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--junitxml", type=Path, help="retain merged JUnit output at this path"
     )
+    parser.add_argument("--course-root", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("command", choices=("run", "diff"))
     parser.add_argument(
         "arguments", nargs=argparse.REMAINDER, help="arguments to forward after --"
@@ -300,6 +303,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             arguments,
             command=args.command,
             shard_count=args.shard_count,
+            course_root=args.course_root,
             junitxml=args.junitxml,
         )
     except (HarnessError, OSError, TypeError, ValueError) as exc:

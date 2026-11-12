@@ -200,7 +200,12 @@ def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls == [
         (
             ["--base", "main", "--fuzz-seed", "4"],
-            {"command": "diff", "shard_count": 2, "junitxml": Path("out.xml")},
+            {
+                "command": "diff",
+                "shard_count": 2,
+                "course_root": None,
+                "junitxml": Path("out.xml"),
+            },
         )
     ]
 
@@ -223,6 +228,8 @@ def test_bootstrap_resolves_junit_path_against_course_root(
         (
             [
                 "parallel",
+                "--course-root",
+                str(tmp_path),
                 "--shard-count",
                 "6",
                 "--junitxml",
