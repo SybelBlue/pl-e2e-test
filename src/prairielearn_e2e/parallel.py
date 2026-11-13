@@ -2,25 +2,24 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 import secrets
 import shlex
 import subprocess
 import sys
 import time
-from collections.abc import Sequence
-from contextlib import ExitStack
+from collections.abc import Callable, Generator, Sequence
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import IO
 
 from rich.console import Console
-from rich.progress import Progress, SpinnerColumn, TextColumn, TimeElapsedColumn
+from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
 from rich.text import Text
 
-from .errors import HarnessError
+from ._options import scan_options
 from .fuzz import (
     DIFF_SELECTION_ENV,
     DiffSelection,
@@ -39,6 +38,7 @@ from .runtime import (
     resolve_identity,
     runtime_options,
 )
+from .ui import CliContext
 
 
 @dataclass
@@ -52,6 +52,33 @@ class _Child:
     error: str = ""
 
 
+@contextmanager
+def _shard_progress(
+    console: Console, shard_count: int, *, disable: bool
+) -> Generator[Callable[[int, str], None]]:
+    """Render one parent-owned completion bar for every child shard."""
+
+    progress = Progress(
+        TextColumn("Shard {task.fields[index]}/{task.fields[count]}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        TextColumn("{task.description}"),
+        console=console,
+        disable=disable,
+    )
+    tasks: dict[int, TaskID] = {}
+    with progress:
+        for index in range(1, shard_count + 1):
+            tasks[index] = progress.add_task(
+                "running", total=1, index=index, count=shard_count
+            )
+
+        def complete(index: int, status: str) -> None:
+            progress.update(tasks[index], description=status, completed=1)
+
+        yield complete
+
+
 def _arguments(arguments: Sequence[str], command: str) -> tuple[list[str], int | None]:
     arguments = list(arguments)
     for argument in arguments:
@@ -62,18 +89,16 @@ def _arguments(arguments: Sequence[str], command: str) -> tuple[list[str], int |
             raise ValueError(
                 "use course_root or the working directory to select a course"
             )
-    parser = argparse.ArgumentParser(
-        add_help=False, allow_abbrev=False, exit_on_error=False
-    )
-    parser.add_argument("--fuzz-seed", type=int)
-    parser.add_argument("--fuzz-seeds", action="store_true")
-    # Parse only the seed options; preserve all forwarded tokens and their order.
-    try:
-        args, _ = parser.parse_known_args(arguments)
-    except argparse.ArgumentError as exc:
-        raise ValueError(str(exc)) from exc
-    seed = args.fuzz_seed
-    if seed is None and (command == "diff" or args.fuzz_seeds):
+    native = arguments[: arguments.index("--")] if "--" in arguments else arguments
+    values = scan_options(native, {"--fuzz-seed"})
+    fuzz_seeds = "--fuzz-seeds" in native
+    seed: int | None = None
+    if "--fuzz-seed" in values:
+        try:
+            seed = int(values["--fuzz-seed"])
+        except ValueError:
+            raise ValueError("--fuzz-seed must be an integer") from None
+    if seed is None and (command == "diff" or fuzz_seeds):
         seed = secrets.randbits(64)
         arguments.extend(("--fuzz-seed", str(seed)))
     return arguments, seed
@@ -108,10 +133,12 @@ def _diff_selection(
 def run_parallel(
     arguments: Sequence[str],
     *,
+    pytest_args: Sequence[str] = (),
     command: str = "run",
     shard_count: int = 6,
     course_root: str | Path | None = None,
     junitxml: str | Path | None = None,
+    context: CliContext | None = None,
 ) -> int:
     """Run and merge local shards; return a CLI status (130 on interruption).
 
@@ -127,12 +154,16 @@ def run_parallel(
     ):
         raise ValueError("shard_count must be a positive integer")
     forwarded, seed = _arguments(arguments, command)
+    pytest_forwarded = list(pytest_args)
+    ui = context or CliContext()
     root = Path(course_root or Path.cwd()).resolve()
     output_path = None if junitxml is None else Path(junitxml)
     if output_path is not None and not output_path.is_absolute():
         output_path = root / output_path
     bootstrap_arguments = [
+        *ui.global_arguments(),
         "parallel",
+        command,
         "--course-root",
         os.fspath(root),
         "--shard-count",
@@ -140,7 +171,9 @@ def run_parallel(
     ]
     if output_path is not None:
         bootstrap_arguments.extend(("--junitxml", os.fspath(output_path)))
-    bootstrap_arguments.extend((command, "--", *forwarded))
+    bootstrap_arguments.extend(forwarded)
+    if pytest_forwarded:
+        bootstrap_arguments.extend(("--", *pytest_forwarded))
     selection: DiffSelection | None = None
     selection_environment: str | None = None
     requires_runtime = command != "diff"
@@ -168,13 +201,18 @@ def run_parallel(
             return bootstrap_status
     if selection is not None and selection.full_run_files:
         log_full_question_run(selection.full_run_files)
-    console = Console()
-    child_invocation = [sys.executable, "-m", "prairielearn_e2e"]
-    replay_invocation = ["pl-e2e-test"]
-    if command == "diff":
-        child_invocation.append("diff")
-        replay_invocation.append("diff")
-    child_invocation.extend(forwarded)
+    console = ui.out
+    child_invocation = [
+        sys.executable,
+        "-m",
+        "prairielearn_e2e",
+        "--color",
+        "never",
+        "-qq",
+        command,
+        *forwarded,
+    ]
+    replay_invocation = ["pl-e2e-test", command]
     runtime = active_runtime()
     replay_arguments = (
         list(forwarded)
@@ -182,28 +220,28 @@ def run_parallel(
         else pin_prairielearn_version(forwarded, runtime.identity.commit)
     )
     replay_invocation.extend(replay_arguments)
-    if seed is not None:
+    if pytest_forwarded:
+        replay_invocation.extend(("--", *pytest_forwarded))
+    if seed is not None and ui.quiet == 0:
         console.print(f"E2E fuzz seed: {seed}", markup=False)
-    console.print(
-        f"Replay without sharding: {shlex.join(replay_invocation)}",
-        markup=False,
-        soft_wrap=True,
-    )
-    console.print(f"Running {shard_count} shards in parallel", markup=False)
+    if ui.quiet == 0:
+        console.print(
+            f"Replay without sharding: {shlex.join(replay_invocation)}",
+            markup=False,
+            soft_wrap=True,
+        )
+    if ui.quiet == 0:
+        console.print(f"Running {shard_count} shards in parallel", markup=False)
 
     with TemporaryDirectory(prefix="pl-e2e-shards-") as temporary, ExitStack() as stack:
         directory = Path(temporary)
         children: list[_Child] = []
-        progress = Progress(
-            SpinnerColumn(),
-            TextColumn("{task.description}"),
-            TimeElapsedColumn(),
-            console=console,
-            disable=not console.is_terminal,
-        )
-        with progress:
+        with _shard_progress(
+            console,
+            shard_count,
+            disable=not console.is_terminal or bool(ui.quiet),
+        ) as complete_shard:
             try:
-                tasks = {}
                 for index in range(1, shard_count + 1):
                     child = _Child(
                         index,
@@ -220,9 +258,6 @@ def run_parallel(
                         ),
                     )
                     children.append(child)
-                    tasks[index] = progress.add_task(
-                        f"Shard {index}/{shard_count}: running", total=None
-                    )
                     try:
                         child.process = subprocess.Popen(
                             [
@@ -231,6 +266,8 @@ def run_parallel(
                                 f"{index}/{shard_count}",
                                 "--shard-report",
                                 os.fspath(child.report),
+                                "--",
+                                *pytest_forwarded,
                             ],
                             cwd=root,
                             env=(
@@ -259,12 +296,7 @@ def run_parallel(
                             if child.returncode == 0
                             else f"failed ({child.returncode})"
                         )
-                        label = f"Shard {child.index}/{shard_count}: {status}"
-                        progress.update(
-                            tasks[child.index], description=label, total=1, completed=1
-                        )
-                        if not console.is_terminal:
-                            console.print(label, markup=False)
+                        complete_shard(child.index, status)
                         pending.remove(child)
                     if pending:
                         time.sleep(0.05)
@@ -289,7 +321,12 @@ def run_parallel(
                     console.print(Text.from_ansi(stderr.rstrip()))
         output = directory / "results.xml" if output_path is None else output_path
         try:
-            status = merge_reports([child.report for child in children], output)
+            if context is None:
+                status = merge_reports([child.report for child in children], output)
+            else:
+                status = merge_reports(
+                    [child.report for child in children], output, context=ui
+                )
         except (OSError, ReportError) as exc:
             console.print(f"Unable to merge shard reports: {exc}", markup=False)
             return 2
@@ -306,32 +343,8 @@ def run_parallel(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="pl-e2e-test parallel", description=__doc__, allow_abbrev=False
-    )
-    parser.add_argument(
-        "--shard-count",
-        type=int,
-        default=6,
-        help="number of concurrent shards (default: 6)",
-    )
-    parser.add_argument(
-        "--junitxml", type=Path, help="retain merged JUnit output at this path"
-    )
-    parser.add_argument("--course-root", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("command", choices=("run", "diff"))
-    parser.add_argument(
-        "arguments", nargs=argparse.REMAINDER, help="arguments to forward after --"
-    )
-    args = parser.parse_args(argv)
-    arguments = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
-    try:
-        return run_parallel(
-            arguments,
-            command=args.command,
-            shard_count=args.shard_count,
-            course_root=args.course_root,
-            junitxml=args.junitxml,
-        )
-    except (HarnessError, OSError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
+    """Compatibility wrapper around the unified Cyclopts application."""
+
+    from .cli import main as cli_main
+
+    return cli_main(["parallel", *(sys.argv[1:] if argv is None else argv)])

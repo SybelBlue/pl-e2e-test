@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 import json
 from pathlib import Path
 
@@ -36,7 +35,7 @@ def test_adds_and_sorts_regression_seeds(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("value", ["-1", "01", "1.5", "4294967296", "seed"])
 def test_rejects_invalid_seed(value: str) -> None:
-    with pytest.raises(argparse.ArgumentTypeError):
+    with pytest.raises(ValueError):
         _variant_seed(value)
 
 

@@ -8,16 +8,18 @@ instead of copying the harness and its support scripts.
 The package installs the reusable `prairielearn_e2e` Python API and a single
 `pl-e2e-test` command:
 
-- `pl-e2e-test` (no command, or any pytest/harness options) runs the installed
-  lifecycle pytest suite.
+- `pl-e2e-test run` runs the installed lifecycle pytest suite.
 - `pl-e2e-test diff` fuzzes questions selected from a Git diff.
-- `pl-e2e-test parallel` runs local shards and merges their results.
+- `pl-e2e-test parallel run` and `parallel diff` run local shards and merge them.
 - `pl-e2e-test add-seed` records a failing concrete variant seed.
 - `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
 - `pl-e2e-test instances` shows configured, installed, cached, and local PrairieLearn
-  revisions, updates the configured revision, or clears the managed instance cache.
-- `pl-e2e-test version` prints the installed version.
-- `pl-e2e-test help [COMMAND]` prints top-level help, or one command's help.
+  revisions.
+- `pl-e2e-test version [REVISION]` reads or updates the configured PrairieLearn revision.
+- `pl-e2e-test cache clean` clears the managed PrairieLearn instance cache.
+- `pl-e2e-test --version` prints the installed CLI version.
+- `pl-e2e-test help [COMMAND...]` prints top-level or nested command help. A bare
+  invocation also prints top-level help.
 
 ## Requirements and installation
 
@@ -59,19 +61,36 @@ Pass a question, a directory of questions, or an `info.json` file. Repeat
 `--question-path` to select multiple roots:
 
 ```sh
-uv run pl-e2e-test \
+uv run pl-e2e-test run \
   --question-path questions \
   --seed-count 3
 ```
 
 The installed suite exposes separate `generate`, `prepare`, `render`, and `grade`
-pytest markers. Any remaining arguments are passed to pytest:
+pytest markers. Put pytest selection and execution arguments after `--`:
 
 ```sh
-uv run pl-e2e-test \
+uv run pl-e2e-test -vv run \
   --question-path questions/chapter/example \
-  --fuzz-seeds -m render -x -vv
+  --fuzz-seeds -- -m render -x
 ```
+
+The native reporter owns progress, capture, tracebacks, summaries, and color. Use
+repeatable global `-q` or `-v` flags and `--color auto|always|never`; pytest
+presentation flags such as `-q`, `-v`, `--tb`, `-r`, `--color`, and `-s` are rejected
+after `--`. `NO_COLOR`, `FORCE_COLOR`, and `CLICOLOR_FORCE` are also honored.
+
+To preview the terminal UX without a PrairieLearn course or network access, run:
+
+```sh
+uv run python scripts/demo_cli.py
+uv run python scripts/demo_cli.py --color always mixed verbose cli-error
+uv run python scripts/demo_cli.py --list
+```
+
+The demo covers help and CLI errors plus passing, failing, skipped, xfailed/xpassed,
+warning, collection-error, empty-selection, quiet, verbose, and per-shard progress
+output.
 
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
@@ -82,22 +101,23 @@ zero. Question metadata with `singleVariant: true` always uses seed zero.
 Run multiple shards in one machine or CI job, with six concurrent processes by default:
 
 ```sh
-uv run pl-e2e-test parallel --shard-count 6 run -- \
+uv run pl-e2e-test parallel run --shard-count 6 \
   --question-path questions --fuzz-seeds
 
-uv run pl-e2e-test parallel --shard-count 6 --junitxml results.xml diff -- \
+uv run pl-e2e-test parallel diff --shard-count 6 --junitxml results.xml \
   --base main --fuzz-seed 42
 ```
 
-Launcher options go before the required `run` or `diff` selector; arguments after
-`--` are forwarded to that command. Normal runs remain deterministic. For
+Native options go after `parallel run` or `parallel diff` and before an optional `--`;
+only pytest arguments follow that boundary. Normal runs remain deterministic. For
 `--fuzz-seeds` and diff runs, the launcher generates one shared master seed unless
 `--fuzz-seed` is supplied, and prints a command for replaying the run without sharding.
 
 Each shard runs in a separate Python process using the current environment and
-working directory. Terminals show Rich progress; redirected output prints completion
-lines. All shards finish before reports are merged, even when a test fails. Captured
-failure output and successful stderr are shown before the combined summary.
+working directory. Terminals show aggregate progress; redirected output uses stable
+start and summary lines. All shards finish before reports are merged, even when a test
+fails. Raw child output is shown only when a launch or internal failure cannot produce
+a usable report.
 Interrupting the launcher stops and reaps its children.
 
 Intermediate reports are temporary. Pass the launcher's `--junitxml` option to retain
@@ -124,19 +144,19 @@ Relative JUnit paths are resolved against the course root. With `junitxml=None`,
 merged output is temporary. Invalid launcher settings raise `ValueError`.
 
 Courses using `scripts/run_e2e_shards.py` can replace its invocation with
-`pl-e2e-test parallel`, move `--fuzz-seed` into the forwarded arguments, and explicitly
+`pl-e2e-test parallel run`, move `--fuzz-seed` into the native arguments, and explicitly
 pass `--fuzz-seeds` for full-suite runs to preserve the script's fuzzing behavior.
 For example:
 
 ```make
 test-e2e-sharded:
-	uv run --active pl-e2e-test parallel --shard-count "$(E2E_SHARD_COUNT)" run -- \
-		$(E2E_TEST_ARGS) $(E2E_PRAIRIELEARN_ARG) --fuzz-seeds $(E2E_FUZZ_SEED_ARG) $(PYTEST_ARGS)
+	uv run --active pl-e2e-test parallel run --shard-count "$(E2E_SHARD_COUNT)" \
+		$(E2E_TEST_ARGS) $(E2E_PRAIRIELEARN_ARG) --fuzz-seeds $(E2E_FUZZ_SEED_ARG) -- $(PYTEST_ARGS)
 
 test-e2e-fuzz-sharded:
-	uv run --active pl-e2e-test parallel --shard-count "$(E2E_SHARD_COUNT)" diff -- \
+	uv run --active pl-e2e-test parallel diff --shard-count "$(E2E_SHARD_COUNT)" \
 		--base "$(E2E_DIFF_BASE)" --head "$(E2E_DIFF_HEAD)" \
-		--seed-count "$(E2E_FUZZ_SEED_COUNT)" $(E2E_FUZZ_SEED_ARG) $(E2E_PRAIRIELEARN_ARG) $(PYTEST_ARGS)
+		--seed-count "$(E2E_FUZZ_SEED_COUNT)" $(E2E_FUZZ_SEED_ARG) $(E2E_PRAIRIELEARN_ARG) -- $(PYTEST_ARGS)
 ```
 
 ### CI sharding
@@ -178,7 +198,7 @@ jobs:
       - run: uv python install && uv sync --locked
       - name: Run shard
         run: |
-          uv run pl-e2e-test \
+          uv run pl-e2e-test run \
             --question-path questions \
             --seed-count 10 \
             --fuzz-seed "${{ github.run_id }}" \
@@ -252,11 +272,17 @@ Cache use refreshes each repository or hydrated runtime's last-use timestamp. Wh
 the managed cache is used, unlocked items that have been idle for more than 30 days are
 removed automatically across all configured PrairieLearn sources.
 
-Set `tool.pl-e2e-test.prairielearnVersion` in an existing `pyproject.toml` to a full
-commit or PrairieLearn release tag with:
+Read the effective configured selector without resolving it or contacting the network:
 
 ```sh
-uv run pl-e2e-test instances --set=3.2.0
+uv run pl-e2e-test version
+```
+
+Set `tool.pl-e2e-test.prairielearnVersion` in an existing `pyproject.toml` to a full
+commit or verified PrairieLearn release tag with:
+
+```sh
+uv run pl-e2e-test version 3.2.0
 ```
 
 Release tags are verified against the configured PrairieLearn Git source before the
@@ -266,7 +292,7 @@ unrelated formatting are preserved, and a missing file is not created.
 Remove all managed bare repositories and hydrated runtime revisions with:
 
 ```sh
-uv run pl-e2e-test instances --clear-cache
+uv run pl-e2e-test cache clean
 ```
 
 The next test run fetches and hydrates its selected PrairieLearn revision again.
@@ -294,8 +320,8 @@ answers from grading checks. Each supplied list replaces its default; omitted se
 keep their defaults, and `[]` disables a list.
 
 Use `--config path/to/settings.toml` to select another TOML file with the same
-`[tool.pl-e2e-test]` table. This works with normal runs, `diff`, and arguments after
-`parallel run` or `parallel diff`. Explicit paths are relative to the working directory.
+`[tool.pl-e2e-test]` table. This works with `run`, `diff`, `parallel run`, and
+`parallel diff`. Explicit paths are relative to the working directory.
 
 ### Lifecycle JSON boundary
 
@@ -449,7 +475,7 @@ diffignore = [
 
 Rules use Git's native ignore syntax and are evaluated in order, so later rules may
 negate earlier ones with `!`. A missing `pyproject.toml`, tool table, or `diffignore`
-entry means that no paths are ignored. Additional arguments are forwarded to pytest.
+entry means that no paths are ignored. Additional pytest arguments must follow `--`.
 
 To migrate from `.question-e2e.diffignore`, copy its non-comment rules into the
 `diffignore` array. The former file and `--e2ediffignore` option are no longer used.

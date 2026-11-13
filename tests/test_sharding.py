@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import argparse
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -21,7 +20,7 @@ def test_parse_shard(value: str, expected: Shard) -> None:
 
 @pytest.mark.parametrize("value", ["1", "1/2/3", "x/2", "0/2", "3/2", "1/0"])
 def test_parse_shard_rejects_invalid_values(value: str) -> None:
-    with pytest.raises(argparse.ArgumentTypeError):
+    with pytest.raises(ValueError):
         parse_shard(value)
 
 

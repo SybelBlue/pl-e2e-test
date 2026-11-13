@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 import os
 import secrets
@@ -12,10 +11,10 @@ import sys
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass
-from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from ._options import scan_options
 from .discovery import variant_seeds
 from .errors import HarnessError
 from .reporting import write_empty_shard_report
@@ -27,7 +26,8 @@ from .runtime import (
     resolve_identity,
     runtime_options,
 )
-from .sharding import Shard, parse_shard
+from .sharding import Shard
+from .ui import CliContext
 
 QUESTIONS_ROOT = Path("questions")
 PYPROJECT_CONFIG = Path("pyproject.toml")
@@ -309,174 +309,114 @@ def inherited_diff_selection(
     return DiffSelection(question_paths, full_run_files)
 
 
-def positive_integer(value: str) -> int:
-    parsed = int(value)
-    if parsed < 1:
-        raise argparse.ArgumentTypeError("must be at least 1")
-    if parsed > 2**32:
-        raise argparse.ArgumentTypeError("must not exceed 2**32")
-    return parsed
-
-
-def add_diff_reference_arguments(parser: argparse.ArgumentParser) -> None:
-    """Add the Git-reference options shared by diff entry points."""
-
-    parser.add_argument("--base", default="main", help="base Git ref (default: main)")
-    parser.add_argument("--head", default="HEAD", help="head Git ref (default: HEAD)")
-
-
 def parse_diff_references(arguments: Sequence[str]) -> tuple[str, str]:
-    """Parse diff Git references with the same rules as :func:`main`."""
+    """Read exact ``--base`` and ``--head`` options while ignoring other tokens."""
 
-    parser = argparse.ArgumentParser(
-        add_help=False, allow_abbrev=False, exit_on_error=False
-    )
-    add_diff_reference_arguments(parser)
-    try:
-        args, _ = parser.parse_known_args(arguments)
-    except argparse.ArgumentError as exc:
-        raise ValueError(str(exc)) from exc
-    return args.base, args.head
+    values = scan_options(arguments, {"--base", "--head"})
+    return values.get("--base", "main"), values.get("--head", "HEAD")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    raw_arguments = list(sys.argv[1:] if argv is None else argv)
-    parser = argparse.ArgumentParser(
-        prog="pl-e2e-test diff", description=__doc__, allow_abbrev=False
+def run_diff(
+    pytest_args: Sequence[str] = (),
+    *,
+    base: str = "main",
+    head: str = "HEAD",
+    seed_count: int = 10,
+    fuzz_seed: int | None = None,
+    course_root: Path | None = None,
+    config: Path | None = None,
+    prairielearn_path: Path | None = None,
+    prairielearn_version: str | None = None,
+    shard: Shard | None = None,
+    shard_report: Path | None = None,
+    context: CliContext | None = None,
+) -> int:
+    """Execute the typed implementation of the ``diff`` command."""
+
+    if shard_report is not None and shard is None:
+        raise ValueError("--shard-report requires --shard")
+    if shard is not None and fuzz_seed is None:
+        raise ValueError("sharded fuzz runs require an explicit shared --fuzz-seed")
+    ui = context or CliContext()
+    from .cli import _diff_arguments, _runtime_arguments
+
+    raw_arguments = _runtime_arguments(
+        course_root=course_root,
+        config=config,
+        prairielearn_path=prairielearn_path,
+        prairielearn_version=prairielearn_version,
     )
-    parser.add_argument("--course-root", type=Path)
-    parser.add_argument(
-        "--config", type=Path, help="TOML config (default: COURSE_ROOT/pyproject.toml)"
-    )
-    add_diff_reference_arguments(parser)
-    parser.add_argument("--seed-count", type=positive_integer, default=10)
-    parser.add_argument(
-        "--fuzz-seed",
-        type=int,
-        help="master seed for reproducible pseudo-random variant seeds",
-    )
-    parser.add_argument(
-        "--prairielearn-path",
-        type=Path,
-        help=(
-            "PrairieLearn Git repository containing the installed pinned revision "
-            "(default: managed user cache)"
-        ),
-    )
-    parser.add_argument(
-        "--prairielearn-version",
-        help=(
-            "PrairieLearn selector: latest, a full commit, or an unambiguous "
-            "branch/tag (default: tool.pl-e2e-test.prairielearnVersion or latest)"
-        ),
-    )
-    parser.add_argument(
-        "--e2ediffignore",
-        help=argparse.SUPPRESS,
-    )
-    parser.add_argument(
-        "--shard",
-        type=parse_shard,
-        metavar="INDEX/COUNT",
-        help="run one one-based shard of the selected question variants",
-    )
-    parser.add_argument(
-        "--shard-report",
-        type=Path,
-        metavar="PATH",
-        help="write a mergeable JSON result blob for this shard",
-    )
-    args, pytest_args = parser.parse_known_args(raw_arguments)
-    if args.e2ediffignore is not None:
-        parser.error(
-            "--e2ediffignore has been removed; configure "
-            "tool.pl-e2e-test.diffignore in COURSE_ROOT/pyproject.toml"
+    raw_arguments.extend(
+        _diff_arguments(
+            base=base,
+            head=head,
+            seed_count=seed_count,
+            fuzz_seed=fuzz_seed,
+            shard=str(shard) if shard is not None else None,
+            shard_report=shard_report,
         )
-    shard: Shard | None = args.shard
-    if args.shard_report is not None and shard is None:
-        parser.error("--shard-report requires --shard")
-    if shard is not None and args.fuzz_seed is None:
-        parser.error("sharded fuzz runs require an explicit shared --fuzz-seed")
+    )
+    repository_root = (
+        course_root.resolve()
+        if course_root is not None
+        else git_repository_root(Path.cwd())
+    )
+    selection = inherited_diff_selection(base, head, repository_root)
+    if selection is None:
+        selection = select_diff(base, head, repository_root)
+    selection_environment = serialize_diff_selection(
+        selection, base, head, repository_root
+    )
 
-    try:
-        repository_root = (
-            args.course_root.resolve()
-            if args.course_root is not None
-            else git_repository_root(Path.cwd())
-        )
-    except (HarnessError, OSError) as exc:
-        parser.error(str(exc))
-
-    try:
-        selection = inherited_diff_selection(args.base, args.head, repository_root)
-        if selection is None:
-            selection = select_diff(args.base, args.head, repository_root)
-        selection_environment = serialize_diff_selection(
-            selection, args.base, args.head, repository_root
-        )
-    except (HarnessError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
     question_paths = list(selection.question_paths)
     if not question_paths:
-        print("No non-ignored changed questions; skipping end-to-end fuzz tests.")
-        if args.shard_report is not None:
+        if ui.quiet < 2:
+            ui.out.print(
+                "No non-ignored changed questions; skipping end-to-end fuzz tests."
+            )
+        if shard_report is not None:
             assert shard is not None
-            try:
-                runtime = active_runtime()
-                identity = (
-                    runtime.identity
-                    if runtime is not None
-                    else resolve_identity(
-                        runtime_options(raw_arguments, course_root=repository_root)
-                    )
+            runtime = active_runtime()
+            identity = (
+                runtime.identity
+                if runtime is not None
+                else resolve_identity(
+                    runtime_options(raw_arguments, course_root=repository_root)
                 )
-                write_empty_shard_report(
-                    args.shard_report,
-                    shard,
-                    fuzz_seed=args.fuzz_seed,
-                    prairielearn=identity,
-                )
-            except (
-                HarnessError,
-                PackageNotFoundError,
-                OSError,
-                TypeError,
-                ValueError,
-            ) as exc:
-                parser.error(f"unable to identify PrairieLearn for shard report: {exc}")
+            )
+            write_empty_shard_report(
+                shard_report,
+                shard,
+                fuzz_seed=fuzz_seed,
+                prairielearn=identity,
+            )
         return 0
-    try:
-        bootstrap_status = bootstrap_command(
-            ["diff", *raw_arguments],
-            arguments=raw_arguments,
-            course_root=repository_root,
-            extra_environment={DIFF_SELECTION_ENV: selection_environment},
-        )
-    except (HarnessError, OSError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
+    bootstrap_status = bootstrap_command(
+        [*ui.global_arguments(), "diff", *raw_arguments, "--", *pytest_args],
+        arguments=raw_arguments,
+        course_root=repository_root,
+        extra_environment={DIFF_SELECTION_ENV: selection_environment},
+    )
     if bootstrap_status is not None:
         return bootstrap_status
-    if selection.full_run_files and args.shard_report is None:
+    if selection.full_run_files and shard_report is None:
         log_full_question_run(selection.full_run_files)
 
-    fuzz_seed = args.fuzz_seed
     if fuzz_seed is None:
         fuzz_seed = secrets.randbits(64)
-    seeds = variant_seeds({}, args.seed_count, fuzz_seed)
-    print(f"E2E fuzz seed: {fuzz_seed}")
-    print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
+    seeds = variant_seeds({}, seed_count, fuzz_seed)
+    if ui.quiet == 0:
+        ui.out.print(f"E2E fuzz seed: {fuzz_seed}")
+    if ui.verbose:
+        ui.out.print(f"Variant seeds: {', '.join(str(seed) for seed in seeds)}")
     replay_arguments = ["pl-e2e-test", "diff", "--fuzz-seed", str(fuzz_seed)]
     test_arguments: list[str] = []
-    if args.config is not None:
-        replay_arguments.extend(("--config", os.fspath(args.config)))
-        test_arguments.extend(("--config", os.fspath(args.config)))
-    if args.prairielearn_path is not None:
-        replay_arguments.extend(
-            ("--prairielearn-path", os.fspath(args.prairielearn_path))
-        )
-        test_arguments.extend(
-            ("--prairielearn-path", os.fspath(args.prairielearn_path))
-        )
+    if config is not None:
+        replay_arguments.extend(("--config", os.fspath(config)))
+        test_arguments.extend(("--config", os.fspath(config)))
+    if prairielearn_path is not None:
+        replay_arguments.extend(("--prairielearn-path", os.fspath(prairielearn_path)))
+        test_arguments.extend(("--prairielearn-path", os.fspath(prairielearn_path)))
     runtime = active_runtime()
     assert runtime is not None
     replay_arguments = pin_prairielearn_version(
@@ -486,24 +426,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     if shard is not None:
         replay_arguments.extend(("--shard", str(shard)))
         test_arguments.extend(("--shard", str(shard)))
-    if args.shard_report is not None:
-        test_arguments.extend(("--shard-report", os.fspath(args.shard_report)))
-    print(f"Replay with: {shlex.join(replay_arguments)}", flush=True)
+    if shard_report is not None:
+        test_arguments.extend(("--shard-report", os.fspath(shard_report)))
+    if ui.quiet == 0:
+        ui.out.print(f"Replay with: {shlex.join(replay_arguments)}", soft_wrap=True)
 
     test_arguments.extend(
         [
             "--seed-count",
-            str(args.seed_count),
+            str(seed_count),
             "--fuzz-seed",
             str(fuzz_seed),
         ]
     )
     for question_path in question_paths:
-        print(
-            f"Testing {shlex.quote(os.fspath(question_path))} "
-            f"with {args.seed_count} fuzz seeds.",
-            flush=True,
-        )
+        if ui.verbose:
+            ui.out.print(
+                f"Testing {shlex.quote(os.fspath(question_path))} "
+                f"with {seed_count} fuzz seeds."
+            )
         test_arguments.extend(("--question-path", os.fspath(question_path)))
-    test_arguments.extend(pytest_args)
-    return run_tests(test_arguments, course_root=repository_root)
+    return run_tests(
+        test_arguments,
+        pytest_args=pytest_args,
+        course_root=repository_root,
+        context=ui,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Compatibility wrapper around the unified Cyclopts application."""
+
+    from .cli import main as cli_main
+
+    return cli_main(["diff", *(sys.argv[1:] if argv is None else argv)])

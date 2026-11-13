@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-import argparse
 import json
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 
 import pytest
@@ -36,14 +36,6 @@ def _skip_runtime_bootstrap(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
     )
 
 
-def test_seed_count_validation() -> None:
-    assert fuzz.positive_integer("1") == 1
-    with pytest.raises(argparse.ArgumentTypeError, match="at least 1"):
-        fuzz.positive_integer("0")
-    with pytest.raises(argparse.ArgumentTypeError, match="must not exceed"):
-        fuzz.positive_integer(str(2**32 + 1))
-
-
 def test_runtime_option_abbreviations_are_not_consumed(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -71,10 +63,9 @@ def test_runtime_option_abbreviations_are_not_consumed(
                 "release",
             ]
         )
-        == 0
+        == 2
     )
-    assert "--prairielearn-v" in calls[0]
-    assert calls[0][:2] == ["--prairielearn-version", "a" * 40]
+    assert calls == []
 
 
 def test_finds_changed_question_directories(tmp_path: Path) -> None:
@@ -225,7 +216,7 @@ def test_main_forwards_selected_questions_and_seed(
     )
     calls: list[tuple[list[str], Path]] = []
 
-    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+    def fake_run(arguments: list[str], *, course_root: Path, **kwargs: object) -> int:
         calls.append((arguments, course_root))
         return 0
 
@@ -263,14 +254,12 @@ def test_main_forwards_selected_questions_and_seed(
                 "12345",
                 "--question-path",
                 "questions/chapter/example",
-                "-q",
             ],
             tmp_path,
         )
     ]
     output = capsys.readouterr().out
-    assert "E2E fuzz seed: 12345" in output
-    assert "--config 'custom settings.toml'" in output
+    assert output == ""
 
 
 def test_full_run_reason_is_logged_only_after_bootstrap(
@@ -332,8 +321,7 @@ def test_main_reports_invalid_pyproject(
 ) -> None:
     (tmp_path / "pyproject.toml").write_text("[tool.pl-e2e-test\n", encoding="utf-8")
 
-    with pytest.raises(SystemExit, match="2"):
-        fuzz.main(["--course-root", str(tmp_path)])
+    assert fuzz.main(["--course-root", str(tmp_path)]) == 2
 
     assert "invalid TOML" in capsys.readouterr().err
 
@@ -341,8 +329,7 @@ def test_main_reports_invalid_pyproject(
 def test_removed_diff_ignore_option_reports_migration(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with pytest.raises(SystemExit, match="2"):
-        fuzz.main(["--e2ediffignore", ".question-e2e.diffignore"])
+    assert fuzz.main(["--e2ediffignore", ".question-e2e.diffignore"]) == 2
 
     error = capsys.readouterr().err
     assert "--e2ediffignore has been removed" in error
@@ -364,7 +351,7 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
     )
     calls: list[list[str]] = []
 
-    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+    def fake_run(arguments: list[str], *, course_root: Path, **kwargs: object) -> int:
         assert course_root == tmp_path
         calls.append(arguments)
         return 0
@@ -397,11 +384,9 @@ def test_main_uses_managed_cache_when_prairielearn_path_is_omitted(
             "questions/example",
         ]
     ]
-    replay = next(
-        line
-        for line in capsys.readouterr().out.splitlines()
-        if line.startswith("Replay")
-    )
+    output = capsys.readouterr().out.splitlines()
+    assert "E2E fuzz seed: 9876" in output
+    replay = next(line for line in output if line.startswith("Replay"))
     assert replay == (
         "Replay with: pl-e2e-test diff --fuzz-seed 9876 "
         f"--prairielearn-version {'a' * 40}"
@@ -443,10 +428,7 @@ def test_empty_diff_does_not_generate_a_seed(
 def test_sharded_diff_requires_an_explicit_shared_seed(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    with pytest.raises(SystemExit) as error:
-        fuzz.main(["--shard", "1/2"])
-
-    assert error.value.code == 2
+    assert fuzz.main(["--shard", "1/2"]) == 2
     assert "require an explicit shared --fuzz-seed" in capsys.readouterr().err
 
 
@@ -464,7 +446,7 @@ def test_sharded_diff_forwards_shard_report(
     )
     calls: list[list[str]] = []
 
-    def fake_run(arguments: list[str], *, course_root: Path) -> int:
+    def fake_run(arguments: list[str], *, course_root: Path, **kwargs: object) -> int:
         assert course_root == tmp_path
         calls.append(arguments)
         return 0
@@ -570,7 +552,7 @@ def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
 
     monkeypatch.setattr(fuzz, "resolve_identity", fail_identity)
 
-    with pytest.raises(SystemExit) as error:
+    assert (
         fuzz.main(
             [
                 "--course-root",
@@ -583,9 +565,44 @@ def test_empty_sharded_diff_reports_identity_failure_as_usage_error(
                 str(tmp_path / "empty.json"),
             ]
         )
+        == 2
+    )
+    assert "no Git source" in capsys.readouterr().err
 
-    assert error.value.code == 2
-    assert "unable to identify PrairieLearn" in capsys.readouterr().err
+
+def test_empty_sharded_diff_reports_missing_distribution_as_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(
+        fuzz, "changed_files_between", lambda base, head, repository_root: []
+    )
+
+    def fail_identity(options: RuntimeOptions) -> PrairieLearnIdentity:
+        raise PackageNotFoundError("prairielearn")
+
+    monkeypatch.setattr(fuzz, "resolve_identity", fail_identity)
+
+    assert (
+        fuzz.main(
+            [
+                "--course-root",
+                str(tmp_path),
+                "--fuzz-seed",
+                "1",
+                "--shard",
+                "1/2",
+                "--shard-report",
+                str(tmp_path / "empty.json"),
+            ]
+        )
+        == 2
+    )
+    error = capsys.readouterr().err
+    assert "unable to identify PrairieLearn for shard report" in error
+    assert "No package metadata was found for prairielearn" in error
+    assert "Traceback" not in error
 
 
 def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
@@ -600,7 +617,7 @@ def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
         fuzz, "changed_files_between", lambda base, head, repository_root: []
     )
 
-    with pytest.raises(SystemExit) as error:
+    assert (
         fuzz.main(
             [
                 "--course-root",
@@ -613,6 +630,6 @@ def test_empty_sharded_diff_reports_invalid_runtime_config_as_usage_error(
                 str(tmp_path / "empty.json"),
             ]
         )
-
-    assert error.value.code == 2
+        == 2
+    )
     assert "prairielearnVersion must be a non-empty string" in capsys.readouterr().err

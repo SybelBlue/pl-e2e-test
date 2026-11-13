@@ -18,6 +18,7 @@ from prairielearn_e2e import parallel, run_parallel
 from prairielearn_e2e.reporting import write_empty_shard_report
 from prairielearn_e2e.runtime import PrairieLearnIdentity
 from prairielearn_e2e.sharding import parse_shard
+from prairielearn_e2e.ui import CliContext
 
 TEST_IDENTITY = PrairieLearnIdentity(
     "https://example.test/PrairieLearn.git", "exact", "a" * 40
@@ -103,10 +104,9 @@ def test_orchestration_and_diagnostics(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, terminal: bool, failure: str
 ) -> None:
     output = io.StringIO()
-    monkeypatch.setattr(
-        parallel,
-        "Console",
-        lambda: Console(file=output, force_terminal=terminal, width=120),
+    context = CliContext(
+        console=Console(file=output, force_terminal=terminal, width=120),
+        error_console=Console(file=output, force_terminal=terminal, width=120),
     )
     commands: list[list[str]] = []
     reports: list[Path] = []
@@ -115,13 +115,17 @@ def test_orchestration_and_diagnostics(
         commands.append(command)
         assert kwargs["cwd"] == tmp_path
         assert command[:3] == [sys.executable, "-m", "prairielearn_e2e"]
-        assert command[3:8] == [
+        assert command[3:11] == [
+            "--color",
+            "never",
+            "-qq",
+            "run",
             "--question-path",
             "questions with spaces",
-            "-m",
-            "render",
             "--fuzz-seeds",
+            "--fuzz-seed=42",
         ]
+        assert command[-3:] == ["--", "-m", "render"]
         shard = parse_shard(command[command.index("--shard") + 1])
         report = Path(command[command.index("--shard-report") + 1])
         reports.append(report)
@@ -146,14 +150,14 @@ def test_orchestration_and_diagnostics(
         [
             "--question-path",
             "questions with spaces",
-            "-m",
-            "render",
             "--fuzz-seeds",
             "--fuzz-seed=42",
         ],
+        pytest_args=["-m", "render"],
         shard_count=3,
         course_root=tmp_path,
         junitxml="combined.xml",
+        context=context,
     )
     assert (
         result
@@ -163,7 +167,10 @@ def test_orchestration_and_diagnostics(
     assert all(not path.exists() for path in reports)
     assert "a warning" in output.getvalue()
     assert "hidden success output" not in output.getvalue()
-    assert "Shard 3/3: passed" in output.getvalue()
+    if not terminal:
+        assert "Running 3 shards in parallel" in output.getvalue()
+    for index in range(1, 4):
+        assert (f"Shard {index}/3" in output.getvalue()) is terminal
     if failure in {"none", "exit"}:
         assert (tmp_path / "combined.xml").is_file()
     if failure == "launch":
@@ -183,12 +190,11 @@ def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         parallel.main(
             [
+                "diff",
                 "--shard-count",
                 "2",
                 "--junitxml",
                 "out.xml",
-                "diff",
-                "--",
                 "--base",
                 "main",
                 "--fuzz-seed",
@@ -199,12 +205,23 @@ def test_cli_forwards_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     assert calls == [
         (
-            ["--base", "main", "--fuzz-seed", "4"],
+            [
+                "--base",
+                "main",
+                "--head",
+                "HEAD",
+                "--seed-count",
+                "10",
+                "--fuzz-seed",
+                "4",
+            ],
             {
+                "pytest_args": (),
                 "command": "diff",
                 "shard_count": 2,
                 "course_root": None,
                 "junitxml": Path("out.xml"),
+                "context": calls[0][1]["context"],
             },
         )
     ]
@@ -227,15 +244,16 @@ def test_bootstrap_resolves_junit_path_against_course_root(
     assert calls == [
         (
             [
+                "--color",
+                "auto",
                 "parallel",
+                "run",
                 "--course-root",
                 str(tmp_path),
                 "--shard-count",
                 "6",
                 "--junitxml",
                 str(tmp_path / "out.xml"),
-                "run",
-                "--",
             ],
             [],
             tmp_path,
@@ -322,11 +340,15 @@ def test_real_shards_match_serial_replay(
     ]
     assert (
         run_parallel(
-            arguments, shard_count=3, course_root=tmp_path, junitxml="parallel.xml"
+            arguments,
+            shard_count=3,
+            course_root=tmp_path,
+            junitxml="parallel.xml",
         )
         == 0
     )
     output = capsys.readouterr().out
+    assert "E2E fuzz seed: 42" in output.splitlines()
     replay = next(
         line.removeprefix("Replay without sharding: ")
         for line in output.splitlines()
@@ -334,6 +356,7 @@ def test_real_shards_match_serial_replay(
     )
     assert shlex.split(replay) == [
         "pl-e2e-test",
+        "run",
         *arguments,
         "--prairielearn-version",
         "a" * 40,
@@ -343,7 +366,9 @@ def test_real_shards_match_serial_replay(
             sys.executable,
             "-m",
             "prairielearn_e2e",
+            "run",
             *arguments,
+            "--",
             "--junitxml",
             str(tmp_path / "serial.xml"),
         ],
@@ -488,29 +513,25 @@ def test_bad_diff_reference_is_a_cli_usage_error(
 ) -> None:
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
 
-    with pytest.raises(SystemExit) as error:
+    assert (
         parallel.main(
             [
+                "diff",
                 "--course-root",
                 str(tmp_path),
-                "diff",
-                "--",
                 "--base",
                 "missing-ref",
             ]
         )
-
-    assert error.value.code == 2
+        == 2
+    )
     assert "unable to compare Git revisions" in capsys.readouterr().err
 
 
 def test_parallel_diff_outside_git_is_a_cli_usage_error(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    with pytest.raises(SystemExit) as error:
-        parallel.main(["--course-root", str(tmp_path), "diff"])
-
-    assert error.value.code == 2
+    assert parallel.main(["diff", "--course-root", str(tmp_path)]) == 2
     assert "could not find the course Git repository" in capsys.readouterr().err
 
 

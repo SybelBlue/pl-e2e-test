@@ -1,10 +1,10 @@
-"""Show, configure, or clear PrairieLearn revisions available to pl-e2e-test."""
+"""Show PrairieLearn revisions available to pl-e2e-test."""
 
 from __future__ import annotations
 
-import argparse
 import os
 import re
+import sys
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,7 +17,6 @@ from .errors import HarnessError
 from .repository import (
     PrairieLearnRepository,
     PrairieLearnSource,
-    clear_managed_cache,
     discover_managed_caches,
     installed_prairielearn_source,
 )
@@ -57,7 +56,7 @@ def _set_configured_version(
     else:
         if _PRAIRIELEARN_RELEASE_TAG.fullmatch(selector) is None:
             raise HarnessError(
-                "--set must be a full 40-character commit SHA or a PrairieLearn "
+                "REVISION must be a full 40-character commit SHA or a PrairieLearn "
                 "release tag such as 3.2.0"
             )
         if prairielearn_path is not None:
@@ -74,102 +73,55 @@ def _set_configured_version(
     return path, selector, commit
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        prog="pl-e2e-test instances", description=__doc__, allow_abbrev=False
-    )
-    parser.add_argument("--course-root", type=Path, default=Path.cwd())
-    parser.add_argument(
-        "--config", type=Path, help="TOML config (default: COURSE_ROOT/pyproject.toml)"
-    )
-    parser.add_argument("--prairielearn-path", type=Path)
-    parser.add_argument("--prairielearn-version")
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument(
-        "--clear-cache",
-        action="store_true",
-        help="remove all cached PrairieLearn instances and exit",
-    )
-    action.add_argument(
-        "--set",
-        dest="set_version",
-        metavar="REVISION",
-        help="validate and save a full commit SHA or PrairieLearn release tag",
-    )
-    action.add_argument(
-        "--refresh",
-        action="store_true",
-        help="resolve the configured moving selector against its Git remote",
-    )
-    args = parser.parse_args(argv)
-    if args.refresh and args.prairielearn_path is not None:
-        parser.error("--refresh cannot be used with --prairielearn-path")
-    if args.set_version is not None and args.prairielearn_version is not None:
-        parser.error("--set cannot be used with --prairielearn-version")
-    if args.clear_cache:
-        try:
-            cache_root = clear_managed_cache()
-        except (HarnessError, OSError) as exc:
-            parser.error(str(exc))
-        Console().print(f"Cleared PrairieLearn instance cache at {cache_root}")
-        return 0
-    root = args.course_root.resolve()
-    if args.set_version is not None:
-        try:
-            path, selector, commit = _set_configured_version(
-                args.set_version,
-                course_root=root,
-                config_path=args.config,
-                prairielearn_path=args.prairielearn_path,
-            )
-        except (HarnessError, OSError, TypeError, ValueError) as exc:
-            parser.error(str(exc))
-        Console().print(
-            f"Set tool.pl-e2e-test.prairielearnVersion to {selector!r} in {path} "
-            f"(commit {commit})"
-        )
-        return 0
+def show_instances(
+    *,
+    course_root: Path,
+    config_path: Path | None = None,
+    prairielearn_path: Path | None = None,
+    prairielearn_version: str | None = None,
+    refresh: bool = False,
+    console: Console | None = None,
+) -> None:
+    """Render configured, active, and cached PrairieLearn revisions."""
 
-    try:
-        config = load_config(args.config, course_root=root)
-        selector = args.prairielearn_version or config.prairielearn_version
-        active = active_runtime()
-        installed = (
-            PrairieLearnSource(active.identity.url, active.identity.commit)
-            if active is not None
-            else None
-        )
-        caches = discover_managed_caches()
+    if refresh and prairielearn_path is not None:
+        raise ValueError("--refresh cannot be used with --prairielearn-path")
+    root = course_root.resolve()
+    config = load_config(config_path, course_root=root)
+    selector = prairielearn_version or config.prairielearn_version
+    active = active_runtime()
+    installed = (
+        PrairieLearnSource(active.identity.url, active.identity.commit)
+        if active is not None
+        else None
+    )
+    caches = discover_managed_caches()
 
-        configured_commit: str | None = None
-        if args.prairielearn_path is not None:
-            local = args.prairielearn_path.resolve()
-            configured_url = _local_source_url(local)
-            configured_commit = resolve_local_selector(local, selector)
-            configured_location = os.fspath(local)
-            cached: tuple[str, ...] = ()
-            ready: frozenset[str] = frozenset()
-        else:
-            if installed is None:
-                installed = installed_prairielearn_source(root)
-            managed = PrairieLearnRepository(installed)
-            current_cache = next(
-                (cache for cache in caches if cache.url == installed.url), None
-            )
-            cached = current_cache.commits if current_cache is not None else ()
-            ready = (
-                current_cache.runtime_ready
-                if current_cache is not None
-                else frozenset()
-            )
-            configured_url = installed.url
-            configured_location = os.fspath(managed.cache_path)
-            if _FULL_COMMIT.fullmatch(selector):
-                configured_commit = selector.lower()
-            elif args.refresh:
-                configured_commit = resolve_remote_selector(installed.url, selector)
-    except (HarnessError, OSError, TypeError, ValueError) as exc:
-        parser.error(str(exc))
+    configured_commit: str | None = None
+    if prairielearn_path is not None:
+        local = prairielearn_path.resolve()
+        configured_url = _local_source_url(local)
+        configured_commit = resolve_local_selector(local, selector)
+        configured_location = os.fspath(local)
+        cached: tuple[str, ...] = ()
+        ready: frozenset[str] = frozenset()
+    else:
+        if installed is None:
+            installed = installed_prairielearn_source(root)
+        managed = PrairieLearnRepository(installed)
+        current_cache = next(
+            (cache for cache in caches if cache.url == installed.url), None
+        )
+        cached = current_cache.commits if current_cache is not None else ()
+        ready = (
+            current_cache.runtime_ready if current_cache is not None else frozenset()
+        )
+        configured_url = installed.url
+        configured_location = os.fspath(managed.cache_path)
+        if _FULL_COMMIT.fullmatch(selector):
+            configured_commit = selector.lower()
+        elif refresh:
+            configured_commit = resolve_remote_selector(installed.url, selector)
 
     table = Table(title="PrairieLearn instances")
     table.add_column("Kind", no_wrap=True)
@@ -200,7 +152,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if configured_commit is None:
         configured_state = "refresh required"
-    elif args.prairielearn_path is not None:
+    elif prairielearn_path is not None:
         configured_state = "local runtime source"
     elif configured_commit in ready:
         configured_state = "runtime ready"
@@ -232,8 +184,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 os.fspath(cache.path),
             )
 
-    Console().print(table)
-    return 0
+    (console or Console()).print(table)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Compatibility wrapper around the unified Cyclopts application."""
+
+    from .cli import main as cli_main
+
+    return cli_main(["instances", *(sys.argv[1:] if argv is None else argv)])
 
 
 if __name__ == "__main__":
