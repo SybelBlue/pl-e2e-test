@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import secrets
 import shlex
 import shutil
@@ -9,6 +10,7 @@ import sys
 import time
 import warnings
 from collections.abc import Generator, Hashable
+from functools import cache
 from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import Any, cast
@@ -17,10 +19,20 @@ import pytest
 
 from .backend import PrairieLearnBackend
 from .config import HarnessConfig, load_config
-from .discovery import QuestionCase, discover_questions, variant_seeds
+from .discovery import (
+    LIFECYCLE_METHODS,
+    QuestionCase,
+    discover_questions,
+    variant_seeds,
+)
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
-from .reporting import ShardReportRecorder, serialize_pytest_report
+from .reporting import (
+    SOURCE_LOCATION_ATTR,
+    ShardReportRecorder,
+    SourceLocation,
+    serialize_pytest_report,
+)
 from .runtime import (
     RuntimeContext,
     RuntimeOptions,
@@ -29,6 +41,7 @@ from .runtime import (
     runtime_matches_selector,
     validate_active_runtime,
 )
+from .server import HOOKS
 from .sharding import Shard, parse_shard, selected_group_keys
 
 _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
@@ -309,6 +322,130 @@ def pytest_generate_tests(metafunc: pytest.Metafunc) -> None:
         for question, seed in cases
     ]
     metafunc.parametrize("question_variant", cases, ids=ids)
+
+
+@cache
+def _declared_hook_lines(server_path: Path) -> dict[str, int]:
+    try:
+        module = ast.parse(
+            server_path.read_text(encoding="utf-8"), filename=str(server_path)
+        )
+    except (OSError, SyntaxError, UnicodeError):
+        return {}
+    return {
+        statement.name: statement.lineno
+        for statement in module.body
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef)
+        and statement.name in HOOKS
+    }
+
+
+def _relative_source_path(path: Path, course_root: Path) -> str:
+    try:
+        return path.relative_to(course_root).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _lifecycle_method(item: pytest.Item) -> str | None:
+    return next(
+        (
+            method
+            for method in LIFECYCLE_METHODS
+            if item.get_closest_marker(method) is not None
+        ),
+        None,
+    )
+
+
+def _exception_chain(exception: BaseException) -> list[BaseException]:
+    chain: list[BaseException] = []
+    seen: set[int] = set()
+    current: BaseException | None = exception
+    while current is not None and id(current) not in seen:
+        chain.append(current)
+        seen.add(id(current))
+        current = current.__cause__ or current.__context__
+    chain.reverse()
+    return chain
+
+
+def _traceback_source(
+    exception: BaseException, server_path: Path
+) -> tuple[int, str | None] | None:
+    resolved_server_path = server_path.resolve()
+    for chained in _exception_chain(exception):
+        frames: list[tuple[int, str]] = []
+        traceback = chained.__traceback__
+        while traceback is not None:
+            code = traceback.tb_frame.f_code
+            try:
+                frame_path = Path(code.co_filename).resolve()
+            except OSError:
+                frame_path = Path(code.co_filename)
+            if frame_path == resolved_server_path:
+                frames.append((traceback.tb_lineno, code.co_name))
+            traceback = traceback.tb_next
+        if frames:
+            method = next((name for _, name in reversed(frames) if name in HOOKS), None)
+            return frames[-1][0], method
+        if isinstance(chained, SyntaxError) and chained.filename is not None:
+            try:
+                syntax_path = Path(chained.filename).resolve()
+            except OSError:
+                syntax_path = Path(chained.filename)
+            if syntax_path == resolved_server_path and chained.lineno is not None:
+                return chained.lineno, None
+    return None
+
+
+def _item_source_location(
+    item: pytest.Item, exception: BaseException | None
+) -> SourceLocation | None:
+    callspec = getattr(item, "callspec", None)
+    if callspec is None:
+        return None
+    question_variant = callspec.params.get("question_variant")
+    if not (
+        isinstance(question_variant, tuple)
+        and len(question_variant) == 2
+        and isinstance(question_variant[0], QuestionCase)
+        and isinstance(question_variant[1], int)
+    ):
+        return None
+    question, seed = question_variant
+    server_path = question.directory / "server.py"
+    if not server_path.is_file():
+        return SourceLocation(
+            path=_relative_source_path(question.info_path, question.course_root),
+            seed=seed,
+        )
+    path = _relative_source_path(server_path, question.course_root)
+    if exception is not None:
+        traceback_source = _traceback_source(exception, server_path)
+        if traceback_source is not None:
+            line, method = traceback_source
+            return SourceLocation(path=path, line=line, method=method, seed=seed)
+    method = _lifecycle_method(item)
+    line = _declared_hook_lines(server_path).get(method) if method is not None else None
+    return SourceLocation(
+        path=path,
+        line=line,
+        method=method if line is not None else None,
+        seed=seed,
+    )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item, call: pytest.CallInfo[None]
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    report = yield
+    exception = call.excinfo.value if call.excinfo is not None else None
+    source_location = _item_source_location(item, exception)
+    if source_location is not None:
+        setattr(report, SOURCE_LOCATION_ATTR, source_location)
+    return report
 
 
 def _shard_group(item: pytest.Item) -> Hashable:

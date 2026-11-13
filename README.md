@@ -79,6 +79,8 @@ The native reporter owns progress, capture, tracebacks, summaries, and color. Us
 repeatable global `-q` or `-v` flags and `--color auto|always|never`; pytest
 presentation flags such as `-q`, `-v`, `--tb`, `-r`, `--color`, and `-s` are rejected
 after `--`. `NO_COLOR`, `FORCE_COLOR`, and `CLICOLOR_FORCE` are also honored.
+Lifecycle results point back to course source while retaining the reproducible seed,
+for example `FAILED questions/chapter/example/server.py:42 — grade [seed=12345]`.
 
 To preview the terminal UX without a PrairieLearn course or network access, run:
 

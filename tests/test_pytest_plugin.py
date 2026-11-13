@@ -392,6 +392,98 @@ def test_native_reporter_renders_normalized_outcomes_without_pytest_ui(
     assert "\r" not in rendered
 
 
+def test_native_reporter_uses_question_source_locations(
+    pytester: pytest.Pytester,
+) -> None:
+    question = pytester.path / "questions" / "example"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    (question / "server.py").write_text(
+        "def helper():\n"
+        "    raise RuntimeError('boom')\n"
+        "\n"
+        "def grade(data):\n"
+        "    helper()\n",
+        encoding="utf-8",
+    )
+    pytester.makepyfile(
+        """
+        import pytest
+
+        def run_grade(question_variant):
+            question, _seed = question_variant
+            path = question.directory / "server.py"
+            namespace = {}
+            exec(compile(path.read_text(), path, "exec"), namespace)
+            namespace["grade"]({})
+
+        @pytest.mark.grade
+        def test_failure(question_variant):
+            run_grade(question_variant)
+
+        @pytest.mark.grade
+        def test_expected_failure(question_variant):
+            try:
+                run_grade(question_variant)
+            except RuntimeError:
+                pytest.xfail("known failure")
+
+        @pytest.mark.grade
+        def test_skip(question_variant):
+            pytest.skip("not supported")
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        "--course-root",
+        str(pytester.path),
+        "--question-path",
+        "questions/example",
+        "--seed-count",
+        "1",
+        plugins=[pytest_plugin, NativeReporter(_native_context(output))],
+    )
+
+    assert result.ret == pytest.ExitCode.TESTS_FAILED
+    rendered = output.getvalue()
+    exact = "questions/example/server.py:2 — grade [seed=0]"
+    declaration = "questions/example/server.py:4 — grade [seed=0]"
+    assert f"FAILED   {exact}" in rendered
+    assert f"XFAILED  {exact}" in rendered
+    assert f"SKIPPED  {declaration}" in rendered
+    assert ".venv/lib/python" not in rendered
+
+
+def test_native_reporter_falls_back_to_question_metadata(
+    pytester: pytest.Pytester,
+) -> None:
+    question = pytester.path / "questions" / "without-server"
+    question.mkdir(parents=True)
+    (question / "info.json").write_text("{}", encoding="utf-8")
+    pytester.makepyfile(
+        """
+        import pytest
+
+        @pytest.mark.grade
+        def test_skip(question_variant):
+            pytest.skip("not supported")
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        "--course-root",
+        str(pytester.path),
+        "--question-path",
+        "questions/without-server",
+        plugins=[pytest_plugin, NativeReporter(_native_context(output))],
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    assert "SKIPPED  questions/without-server/info.json [seed=0]" in output.getvalue()
+
+
 def test_native_reporter_indexes_reports_during_progress(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

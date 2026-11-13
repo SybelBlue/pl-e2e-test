@@ -32,6 +32,7 @@ def _phase(
     *,
     detail: str | None = None,
     wasxfail: str | None = None,
+    source_location: dict[str, object] | None = None,
 ) -> dict[str, object]:
     phase: dict[str, object] = {
         "nodeid": nodeid,
@@ -43,6 +44,8 @@ def _phase(
     }
     if wasxfail is not None:
         phase["wasxfail"] = wasxfail
+    if source_location is not None:
+        phase["source_location"] = source_location
     return phase
 
 
@@ -197,6 +200,46 @@ def test_merge_reports_marks_failures_and_incomplete_tests(
     assert suite is not None
     assert suite.attrib["failures"] == "1"
     assert suite.attrib["errors"] == "1"
+
+
+def test_merge_reports_preserves_source_pointer_and_canonical_junit_name(
+    tmp_path: Path,
+) -> None:
+    nodeid = (
+        ".venv/lib/python3.13/site-packages/prairielearn_e2e/question_tests.py::"
+        "test_question_grade[chapter/example[seed=1472634929]]"
+    )
+    source_location: dict[str, object] = {
+        "path": "questions/chapter/example/server.py",
+        "line": 42,
+        "method": "test",
+        "seed": 1472634929,
+    }
+    phases = [
+        _phase(nodeid, "setup", "passed", source_location=source_location),
+        _phase(
+            nodeid,
+            "call",
+            "failed",
+            detail="question failed",
+            source_location=source_location,
+        ),
+        _phase(nodeid, "teardown", "passed", source_location=source_location),
+    ]
+    report = tmp_path / "only.pl-e2e-report.json"
+    _write_report(report, Shard(1, 1), [nodeid], [nodeid], phases, exit_status=1)
+    output = io.StringIO()
+    console = Console(file=output, width=40, force_terminal=False)
+    context = CliContext(console=console, error_console=console)
+    junit = tmp_path / "combined.xml"
+
+    assert merge_reports([report], junit, context=context) == 1
+
+    label = "questions/chapter/example/server.py:42 — test [seed=1472634929]"
+    assert f"FAILED   {label}" in output.getvalue().splitlines()
+    testcase = ET.parse(junit).getroot().find("testsuite/testcase")
+    assert testcase is not None
+    assert testcase.attrib["name"] == nodeid
 
 
 def test_merge_preserves_setup_teardown_and_xfail_semantics(tmp_path: Path) -> None:

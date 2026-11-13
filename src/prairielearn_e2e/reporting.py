@@ -35,6 +35,7 @@ from .ui import CliContext
 
 REPORT_SCHEMA_VERSION = 3
 REPORT_GLOB = "*.pl-e2e-report.json"
+SOURCE_LOCATION_ATTR = "_prairielearn_e2e_source_location"
 
 
 class ReportError(ValueError):
@@ -74,6 +75,9 @@ def serialize_pytest_report(
     wasxfail = getattr(report, "wasxfail", None)
     if wasxfail is not None:
         serialized["wasxfail"] = str(wasxfail)
+    source_location = getattr(report, SOURCE_LOCATION_ATTR, None)
+    if isinstance(source_location, SourceLocation):
+        serialized["source_location"] = source_location.payload()
     return serialized
 
 
@@ -183,6 +187,24 @@ def write_empty_shard_report(
 
 
 @dataclass(frozen=True, slots=True)
+class SourceLocation:
+    """Course source associated with one PrairieLearn lifecycle result."""
+
+    path: str
+    seed: int
+    line: int | None = None
+    method: str | None = None
+
+    def payload(self) -> dict[str, Any]:
+        return {
+            "path": self.path,
+            "line": self.line,
+            "method": self.method,
+            "seed": self.seed,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class ItemResult:
     nodeid: str
     outcome: str
@@ -190,6 +212,7 @@ class ItemResult:
     detail: str
     sections: tuple[tuple[str, str], ...]
     reason: str | None = None
+    source_location: SourceLocation | None = None
 
 
 def _expect_dict(value: Any, context: str) -> dict[str, Any]:
@@ -470,6 +493,46 @@ def _sections(phases: Iterable[dict[str, Any]]) -> tuple[tuple[str, str], ...]:
     return tuple(result)
 
 
+def _source_location(phase: dict[str, Any] | None) -> SourceLocation | None:
+    if phase is None or "source_location" not in phase:
+        return None
+    raw = _expect_dict(phase["source_location"], "report source_location")
+    if set(raw) != {"path", "line", "method", "seed"}:
+        raise ReportError("report source_location is invalid")
+    path = raw["path"]
+    line = raw["line"]
+    method = raw["method"]
+    seed = raw["seed"]
+    if not isinstance(path, str) or not path:
+        raise ReportError("report source_location.path must be a nonempty string")
+    if line is not None and (
+        isinstance(line, bool) or not isinstance(line, int) or line < 1
+    ):
+        raise ReportError(
+            "report source_location.line must be a positive integer or null"
+        )
+    if method is not None and (not isinstance(method, str) or not method):
+        raise ReportError(
+            "report source_location.method must be a nonempty string or null"
+        )
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ReportError("report source_location.seed must be an integer")
+    return SourceLocation(path=path, line=line, method=method, seed=seed)
+
+
+def _first_source_location(
+    phases: Iterable[dict[str, Any] | None],
+) -> SourceLocation | None:
+    return next(
+        (
+            location
+            for phase in phases
+            if (location := _source_location(phase)) is not None
+        ),
+        None,
+    )
+
+
 def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
     by_when = {
         phase.get("when"): phase
@@ -504,6 +567,7 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
                 str(phase.get("longrepr") or "test failed") for phase in failed_phases
             ),
             sections,
+            source_location=_first_source_location(failed_phases),
         )
     skipped_phase = next(
         (
@@ -517,7 +581,15 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
         wasxfail = skipped_phase.get("wasxfail")
         outcome = "xfailed" if wasxfail is not None else "skipped"
         reason = str(wasxfail or skipped_phase.get("longrepr") or "skipped")
-        return ItemResult(nodeid, outcome, duration, "", sections, reason)
+        return ItemResult(
+            nodeid,
+            outcome,
+            duration,
+            "",
+            sections,
+            reason,
+            _source_location(skipped_phase),
+        )
     if (
         setup is None
         or setup.get("outcome") != "passed"
@@ -530,6 +602,7 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
             duration,
             "test did not complete all setup, call, and teardown phases",
             sections,
+            source_location=_first_source_location((call, setup, teardown)),
         )
     if call.get("wasxfail") is not None:
         return ItemResult(
@@ -539,8 +612,16 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
             "",
             sections,
             str(call["wasxfail"]),
+            _source_location(call),
         )
-    return ItemResult(nodeid, "passed", duration, "", sections)
+    return ItemResult(
+        nodeid,
+        "passed",
+        duration,
+        "",
+        sections,
+        source_location=_source_location(call),
+    )
 
 
 def _session_errors(
@@ -597,6 +678,18 @@ def _summary(results: Sequence[ItemResult]) -> str:
     return ", ".join(parts) if parts else "no tests ran"
 
 
+def _result_label(result: ItemResult) -> str:
+    location = result.source_location
+    if location is None:
+        return result.nodeid
+    pointer = location.path
+    if location.line is not None:
+        pointer += f":{location.line}"
+    if location.method is not None:
+        pointer += f" — {location.method}"
+    return f"{pointer} [seed={location.seed}]"
+
+
 def _print_terminal(
     results: Sequence[ItemResult],
     warnings: Sequence[str],
@@ -625,7 +718,9 @@ def _print_terminal(
         failed = result.outcome in {"failed", "error"}
         if failed:
             ui.out.rule(
-                Text.assemble((result.outcome.upper(), "bold red"), f" {result.nodeid}")
+                Text.assemble(
+                    (result.outcome.upper(), "bold red"), f" {_result_label(result)}"
+                )
             )
             if result.detail:
                 ui.out.print(result.detail, markup=False, emoji=False, soft_wrap=True)
@@ -635,8 +730,9 @@ def _print_terminal(
             ui.out.print(
                 Text.assemble(
                     (result.outcome.upper(), _outcome_style(result.outcome)),
-                    f" {result.nodeid}",
-                )
+                    f" {_result_label(result)}",
+                ),
+                soft_wrap=True,
             )
         for heading, content in result.sections:
             ui.out.rule(heading)
@@ -658,8 +754,10 @@ def _print_terminal(
             )
             ui.out.print(
                 Text.assemble(
-                    (f"{result.outcome.upper():8}", style), f" {result.nodeid}"
-                )
+                    (f"{result.outcome.upper():8}", style),
+                    f" {_result_label(result)}",
+                ),
+                soft_wrap=True,
             )
     duration = sum(result.duration for result in results)
     if ui.quiet < 2:
@@ -837,8 +935,9 @@ class NativeReporter:
             self.context.out.print(
                 Text.assemble(
                     (result.outcome.upper(), _outcome_style(result.outcome)),
-                    f" {nodeid}",
-                )
+                    f" {_result_label(result)}",
+                ),
+                soft_wrap=True,
             )
         elif (
             self.context.verbose == 1
