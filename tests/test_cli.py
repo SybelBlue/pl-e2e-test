@@ -288,7 +288,7 @@ def test_no_color_preserves_terminal_interactivity(
     monkeypatch.setenv("NO_COLOR", "1")
 
     console = make_console()
-    console.print("plain", style="bold red")
+    console.print("plain", style="red")
 
     assert console.is_terminal
     assert output.getvalue() == "plain\n"

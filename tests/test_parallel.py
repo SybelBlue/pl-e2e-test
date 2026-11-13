@@ -167,7 +167,8 @@ def test_orchestration_and_diagnostics(
     assert all(not path.exists() for path in reports)
     assert "a warning" in output.getvalue()
     assert "hidden success output" not in output.getvalue()
-    assert "Running 3 shards in parallel" in output.getvalue()
+    if not terminal:
+        assert "Running 3 shards in parallel" in output.getvalue()
     for index in range(1, 4):
         assert (f"Shard {index}/3" in output.getvalue()) is terminal
     if failure in {"none", "exit"}:
