@@ -9,7 +9,7 @@ import sys
 import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Self, cast
 
 import pytest
 from rich.console import Console
@@ -85,6 +85,87 @@ def test_rejects_owned_options(argument: str) -> None:
 def test_invalid_count(count: int) -> None:
     with pytest.raises(ValueError, match="positive integer"):
         run_parallel([], shard_count=count)
+
+
+@pytest.mark.parametrize(
+    ("completions", "descriptions", "styles"),
+    [
+        (
+            [(2, True), (1, True)],
+            ["1 passed", "2 passed"],
+            ["green", "green"],
+        ),
+        (
+            [(3, True), (1, False), (2, True)],
+            ["1 passed", "1 passed, 1 failed", "2 passed, 1 failed"],
+            ["green", "red", "red"],
+        ),
+    ],
+)
+def test_shard_progress_aggregates_and_refreshes_each_completion(
+    monkeypatch: pytest.MonkeyPatch,
+    completions: list[tuple[int, bool]],
+    descriptions: list[str],
+    styles: list[str],
+) -> None:
+    created: list[FakeProgress] = []
+
+    class FakeProgress:
+        def __init__(self, *columns: object, **kwargs: object) -> None:
+            self.columns = columns
+            self.kwargs = kwargs
+            self.added: list[tuple[str, dict[str, object]]] = []
+            self.updates: list[tuple[dict[str, object], object, object]] = []
+            created.append(self)
+
+        def __enter__(self) -> Self:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def add_task(self, description: str, **kwargs: object) -> int:
+            self.added.append((description, kwargs))
+            return 42
+
+        def update(self, task: int, **kwargs: object) -> None:
+            assert task == 42
+            bar = next(
+                column
+                for column in self.columns
+                if isinstance(column, parallel.BarColumn)
+            )
+            self.updates.append((kwargs, bar.complete_style, bar.finished_style))
+
+    monkeypatch.setattr(parallel, "Progress", FakeProgress)
+
+    with parallel._shard_progress(
+        Console(file=io.StringIO()), len(completions), disable=False
+    ) as complete:
+        for index, succeeded in completions:
+            complete(index, succeeded)
+
+    assert len(created) == 1
+    progress = created[0]
+    assert progress.added == [("running", {"total": len(completions)})]
+    assert [update[0]["completed"] for update in progress.updates] == list(
+        range(1, len(completions) + 1)
+    )
+    assert [update[0]["description"] for update in progress.updates] == descriptions
+    assert all(update[0]["refresh"] is True for update in progress.updates)
+    assert [update[1] for update in progress.updates] == styles
+    assert [update[2] for update in progress.updates] == styles
+
+
+def test_shard_progress_can_be_disabled() -> None:
+    output = io.StringIO()
+    console = Console(file=output, force_terminal=True)
+
+    with parallel._shard_progress(console, 2, disable=True) as complete:
+        complete(1, True)
+        complete(2, False)
+
+    assert output.getvalue() == ""
 
 
 class FinishedProcess:
@@ -167,10 +248,17 @@ def test_orchestration_and_diagnostics(
     assert all(not path.exists() for path in reports)
     assert "a warning" in output.getvalue()
     assert "hidden success output" not in output.getvalue()
+    rendered = output.getvalue()
     if not terminal:
-        assert "Running 3 shards in parallel" in output.getvalue()
-    for index in range(1, 4):
-        assert (f"Shard {index}/3" in output.getvalue()) is terminal
+        assert "Running 3 shards in parallel" in rendered
+    assert ("Shards" in rendered) is terminal
+    if terminal:
+        assert "3/3" in rendered
+        if failure in {"missing", "launch", "exit"}:
+            assert "2 passed, 1 failed" in rendered
+        else:
+            assert "3 passed" in rendered
+        assert all(f"Shard {index}/3" not in rendered for index in range(1, 4))
     if failure in {"none", "exit"}:
         assert (tmp_path / "combined.xml").is_file()
     if failure == "launch":

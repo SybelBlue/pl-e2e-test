@@ -16,7 +16,7 @@ from tempfile import TemporaryDirectory
 from typing import IO
 
 from rich.console import Console
-from rich.progress import BarColumn, Progress, TaskID, TaskProgressColumn, TextColumn
+from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 from rich.text import Text
 
 from ._options import scan_options
@@ -55,26 +55,45 @@ class _Child:
 @contextmanager
 def _shard_progress(
     console: Console, shard_count: int, *, disable: bool
-) -> Generator[Callable[[int, str], None]]:
-    """Render one parent-owned completion bar for every child shard."""
+) -> Generator[Callable[[int, bool], None]]:
+    """Render one parent-owned aggregate completion bar for child shards."""
 
+    bar = BarColumn(complete_style="green", finished_style="green")
     progress = Progress(
-        TextColumn("Shard {task.fields[index]}/{task.fields[count]}"),
-        BarColumn(),
-        TaskProgressColumn(),
+        TextColumn("Shards"),
+        bar,
+        MofNCompleteColumn(),
         TextColumn("{task.description}"),
         console=console,
         disable=disable,
     )
-    tasks: dict[int, TaskID] = {}
+    completed: set[int] = set()
+    passed = 0
+    failed = 0
     with progress:
-        for index in range(1, shard_count + 1):
-            tasks[index] = progress.add_task(
-                "running", total=1, index=index, count=shard_count
-            )
+        task = progress.add_task("running", total=shard_count)
 
-        def complete(index: int, status: str) -> None:
-            progress.update(tasks[index], description=status, completed=1)
+        def complete(index: int, succeeded: bool) -> None:
+            nonlocal failed, passed
+
+            if index in completed:
+                return
+            completed.add(index)
+            if succeeded:
+                passed += 1
+            else:
+                failed += 1
+                bar.complete_style = "red"
+                bar.finished_style = "red"
+            statuses = [f"{passed} passed"] if passed else []
+            if failed:
+                statuses.append(f"{failed} failed")
+            progress.update(
+                task,
+                completed=len(completed),
+                description=", ".join(statuses),
+                refresh=True,
+            )
 
         yield complete
 
@@ -291,12 +310,10 @@ def run_parallel(
                             child.returncode = child.process.poll()
                         if child.returncode is None:
                             continue
-                        status = (
-                            "passed"
-                            if child.returncode == 0
-                            else f"failed ({child.returncode})"
+                        complete_shard(
+                            child.index,
+                            child.returncode == 0 and child.report.is_file(),
                         )
-                        complete_shard(child.index, status)
                         pending.remove(child)
                     if pending:
                         time.sleep(0.05)

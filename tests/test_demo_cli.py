@@ -37,7 +37,7 @@ def test_mixed_demo_uses_native_reporter() -> None:
     assert result.stderr == ""
 
 
-def test_shard_demo_has_one_progress_bar_per_shard() -> None:
+def test_shard_demo_has_one_aggregate_progress_bar() -> None:
     result = subprocess.run(
         [sys.executable, SCRIPT, "--color", "never", "shards"],
         check=True,
@@ -45,7 +45,20 @@ def test_shard_demo_has_one_progress_bar_per_shard() -> None:
         text=True,
     )
 
-    for index in range(1, 5):
-        assert f"Shard {index}/4" in result.stdout
-    assert "failed (1)" in result.stdout
+    assert "Shards" in result.stdout
+    assert "4/4" in result.stdout
+    assert "3 passed, 1 failed" in result.stdout
+    assert all(f"Shard {index}/4" not in result.stdout for index in range(1, 5))
     assert "exit status: 1" in result.stdout
+
+
+def test_failed_shard_demo_uses_a_red_aggregate_bar() -> None:
+    result = subprocess.run(
+        [sys.executable, SCRIPT, "--color", "always", "shards"],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    assert "\x1b[31m" in result.stdout
+    assert "3 passed, 1 failed" in result.stdout

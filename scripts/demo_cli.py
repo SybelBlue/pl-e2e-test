@@ -144,10 +144,10 @@ def _verbose(color: ColorChoice) -> int:
 
 def _shards(color: ColorChoice) -> int:
     console = make_console(color=color)
-    outcomes = ("passed", "passed", "failed (1)", "passed")
+    outcomes = (True, True, False, True)
     with _shard_progress(console, len(outcomes), disable=False) as complete:
-        for index, outcome in enumerate(outcomes, start=1):
-            complete(index, outcome)
+        for index, succeeded in enumerate(outcomes, start=1):
+            complete(index, succeeded)
     return 1
 
 
