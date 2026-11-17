@@ -81,6 +81,9 @@ presentation flags such as `-q`, `-v`, `--tb`, `-r`, `--color`, and `-s` are rej
 after `--`. `NO_COLOR`, `FORCE_COLOR`, and `CLICOLOR_FORCE` are also honored.
 Lifecycle results point back to course source while retaining the reproducible seed,
 for example `FAILED questions/chapter/example/server.py:42 — grade [seed=12345]`.
+Manual-only grade checks use the distinct `MANUAL` status and count, while remaining
+skipped for JUnit consumers (`<skipped type="manual">`). They are omitted from the
+short noteworthy summary so ordinary `SKIPPED` entries and their reasons stay visible.
 
 To preview the terminal UX without a PrairieLearn course or network access, run:
 
@@ -425,7 +428,8 @@ Store saved concrete seeds, narrow phase skips, and expected upstream errors in
 
 Saved regression seeds run before newly generated seeds. Skips require a nonempty
 reason and may name only `generate`, `prepare`, `render`, or `grade`. Manual-grading
-questions automatically skip only the grade check.
+questions automatically classify only the grade check as `MANUAL`; it remains a
+non-failing skip rather than a passed lifecycle check.
 
 Prefer `expected_errors` to a skip when the lifecycle can run far enough to expose a
 known upstream defect. Each rule requires a human-readable reason or issue URL and

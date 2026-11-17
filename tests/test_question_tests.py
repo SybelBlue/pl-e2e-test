@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -13,6 +14,7 @@ from prairielearn_e2e.errors import HarnessError
 from prairielearn_e2e.expected_errors import ExpectedErrorAudit
 from prairielearn_e2e.question_tests import _run_check
 from prairielearn_e2e.question_tests import test_question_grade as run_question_grade
+from prairielearn_e2e.reporting import MANUAL_OUTCOME_SUBTYPE, OUTCOME_SUBTYPE_ATTR
 
 
 class FakeRequest:
@@ -24,6 +26,7 @@ class FakeRequest:
             "prairielearn_backend": backend if backend is not None else object(),
             "harness_config": DEFAULT_CONFIG,
         }
+        self.node = SimpleNamespace()
 
     def getfixturevalue(self, name: str) -> Any:
         return self.fixtures[name]
@@ -209,16 +212,15 @@ def test_hybrid_question_runs_automatic_grade_lifecycle(tmp_path: Path) -> None:
 def test_manual_only_question_skips_grade_lifecycle(tmp_path: Path) -> None:
     question = _lifecycle_question(tmp_path, "Manual")
     backend = LifecycleBackend()
+    request = FakeRequest(ExpectedErrorAudit(), backend)
 
     with pytest.raises(
         pytest.skip.Exception, match="question is configured for manual grading"
     ):
         run_question_grade(
             (question, 0),
-            cast(
-                pytest.FixtureRequest,
-                FakeRequest(ExpectedErrorAudit(), backend),
-            ),
+            cast(pytest.FixtureRequest, request),
         )
 
     assert backend.phases == []
+    assert getattr(request.node, OUTCOME_SUBTYPE_ATTR, None) == MANUAL_OUTCOME_SUBTYPE

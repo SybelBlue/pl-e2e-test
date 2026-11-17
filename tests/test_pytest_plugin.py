@@ -392,6 +392,49 @@ def test_native_reporter_renders_normalized_outcomes_without_pytest_ui(
     assert "\r" not in rendered
 
 
+def test_native_reporter_separates_manual_and_noteworthy_skips(
+    pytester: pytest.Pytester,
+) -> None:
+    pytester.makepyfile(
+        """
+        import pytest
+        from prairielearn_e2e.reporting import (
+            MANUAL_OUTCOME_SUBTYPE,
+            OUTCOME_SUBTYPE_ATTR,
+        )
+
+        def test_manual(request):
+            setattr(request.node, OUTCOME_SUBTYPE_ATTR, MANUAL_OUTCOME_SUBTYPE)
+            pytest.skip("question is configured for manual grading")
+
+        def test_unsupported():
+            pytest.skip("optional question support is unavailable")
+        """
+    )
+    output = io.StringIO()
+
+    result = pytester.runpytest_inprocess(
+        plugins=[pytest_plugin, NativeReporter(_native_context(output, verbose=1))]
+    )
+
+    assert result.ret == pytest.ExitCode.OK
+    rendered = output.getvalue()
+    assert (
+        "MANUAL test_native_reporter_separates_manual_and_noteworthy_skips.py::test_manual"
+        in rendered
+    )
+    assert (
+        "SKIPPED  test_native_reporter_separates_manual_and_noteworthy_skips.py::test_manual"
+        not in rendered
+    )
+    assert (
+        "SKIPPED  "
+        "test_native_reporter_separates_manual_and_noteworthy_skips.py::test_unsupported"
+        " — optional question support is unavailable"
+    ) in rendered
+    assert "1 skipped, 1 manual; combined test time:" in rendered
+
+
 def test_native_reporter_uses_question_source_locations(
     pytester: pytest.Pytester,
 ) -> None:

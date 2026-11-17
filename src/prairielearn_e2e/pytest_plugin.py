@@ -28,6 +28,7 @@ from .discovery import (
 from .errors import HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import (
+    OUTCOME_SUBTYPE_ATTR,
     SOURCE_LOCATION_ATTR,
     ShardReportRecorder,
     SourceLocation,
@@ -445,6 +446,9 @@ def pytest_runtest_makereport(
     source_location = _item_source_location(item, exception)
     if source_location is not None:
         setattr(report, SOURCE_LOCATION_ATTR, source_location)
+    outcome_subtype = getattr(item, OUTCOME_SUBTYPE_ATTR, None)
+    if report.outcome == "skipped" and outcome_subtype is not None:
+        setattr(report, OUTCOME_SUBTYPE_ATTR, outcome_subtype)
     return report
 
 

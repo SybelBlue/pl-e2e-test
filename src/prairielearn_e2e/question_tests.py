@@ -12,6 +12,7 @@ from .discovery import LifecycleMethod, QuestionCase
 from .errors import UnsupportedQuestion
 from .expected_errors import ExpectedErrorAudit
 from .harness import QuestionHarness
+from .reporting import MANUAL_OUTCOME_SUBTYPE, OUTCOME_SUBTYPE_ATTR
 
 type LifecycleCheck = Callable[[QuestionHarness, int], object]
 
@@ -96,5 +97,6 @@ def test_question_grade(
 ) -> None:
     question, _ = question_variant
     if question is not None and question.is_manual_grading():
+        setattr(request.node, OUTCOME_SUBTYPE_ATTR, MANUAL_OUTCOME_SUBTYPE)
         pytest.skip("question is configured for manual grading")
     _run_check(question_variant, request, "grade", QuestionHarness.run_grade)

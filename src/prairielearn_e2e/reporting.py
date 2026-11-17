@@ -36,6 +36,8 @@ from .ui import CliContext
 REPORT_SCHEMA_VERSION = 3
 REPORT_GLOB = "*.pl-e2e-report.json"
 SOURCE_LOCATION_ATTR = "_prairielearn_e2e_source_location"
+OUTCOME_SUBTYPE_ATTR = "_prairielearn_e2e_outcome_subtype"
+MANUAL_OUTCOME_SUBTYPE = "manual"
 
 
 class ReportError(ValueError):
@@ -59,7 +61,8 @@ def collection_fingerprint(nodeids: Sequence[str]) -> str:
 def serialize_pytest_report(
     report: pytest.TestReport | pytest.CollectReport,
 ) -> dict[str, Any]:
-    longrepr = None if report.longrepr is None else str(report.longrepr)
+    raw_longrepr = report.longrepr
+    longrepr = None if raw_longrepr is None else str(raw_longrepr)
     serialized: dict[str, Any] = {
         "nodeid": report.nodeid,
         "outcome": report.outcome,
@@ -75,6 +78,15 @@ def serialize_pytest_report(
     wasxfail = getattr(report, "wasxfail", None)
     if wasxfail is not None:
         serialized["wasxfail"] = str(wasxfail)
+    elif report.outcome == "skipped":
+        reason = raw_longrepr
+        if isinstance(reason, tuple) and len(reason) == 3:
+            reason = reason[2]
+        normalized_reason = str(reason or "skipped").removeprefix("Skipped: ").strip()
+        serialized["skip_reason"] = normalized_reason or "skipped"
+    outcome_subtype = getattr(report, OUTCOME_SUBTYPE_ATTR, None)
+    if outcome_subtype is not None:
+        serialized["outcome_subtype"] = outcome_subtype
     source_location = getattr(report, SOURCE_LOCATION_ATTR, None)
     if isinstance(source_location, SourceLocation):
         serialized["source_location"] = source_location.payload()
@@ -213,6 +225,7 @@ class ItemResult:
     sections: tuple[tuple[str, str], ...]
     reason: str | None = None
     source_location: SourceLocation | None = None
+    outcome_subtype: str | None = None
 
 
 def _expect_dict(value: Any, context: str) -> dict[str, Any]:
@@ -533,7 +546,25 @@ def _first_source_location(
     )
 
 
+def _validate_outcome_metadata(phase: dict[str, Any]) -> None:
+    subtype = phase.get("outcome_subtype")
+    if subtype is not None and (
+        subtype != MANUAL_OUTCOME_SUBTYPE
+        or phase.get("outcome") != "skipped"
+        or phase.get("wasxfail") is not None
+    ):
+        raise ReportError("report outcome_subtype is invalid")
+    if "skip_reason" in phase and (
+        not isinstance(phase["skip_reason"], str)
+        or phase.get("outcome") != "skipped"
+        or phase.get("wasxfail") is not None
+    ):
+        raise ReportError("report skip_reason is invalid")
+
+
 def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
+    for phase in phases:
+        _validate_outcome_metadata(phase)
     by_when = {
         phase.get("when"): phase
         for phase in phases
@@ -580,7 +611,12 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
     if skipped_phase is not None:
         wasxfail = skipped_phase.get("wasxfail")
         outcome = "xfailed" if wasxfail is not None else "skipped"
-        reason = str(wasxfail or skipped_phase.get("longrepr") or "skipped")
+        reason = str(
+            wasxfail
+            or skipped_phase.get("skip_reason")
+            or skipped_phase.get("longrepr")
+            or "skipped"
+        )
         return ItemResult(
             nodeid,
             outcome,
@@ -589,6 +625,7 @@ def _item_result(nodeid: str, phases: Sequence[dict[str, Any]]) -> ItemResult:
             sections,
             reason,
             _source_location(skipped_phase),
+            skipped_phase.get("outcome_subtype"),
         )
     if (
         setup is None
@@ -672,10 +709,30 @@ def _session_errors(
 
 
 def _summary(results: Sequence[ItemResult]) -> str:
-    counts = Counter(result.outcome for result in results)
-    order = ("failed", "error", "passed", "skipped", "xfailed", "xpassed")
+    counts = Counter(_display_outcome(result) for result in results)
+    order = (
+        "failed",
+        "error",
+        "passed",
+        "skipped",
+        "manual",
+        "xfailed",
+        "xpassed",
+    )
     parts = [f"{counts[name]} {name}" for name in order if counts[name]]
     return ", ".join(parts) if parts else "no tests ran"
+
+
+def _display_outcome(result: ItemResult) -> str:
+    if result.outcome == "skipped" and result.outcome_subtype == MANUAL_OUTCOME_SUBTYPE:
+        return MANUAL_OUTCOME_SUBTYPE
+    return result.outcome
+
+
+def _noteworthy(result: ItemResult) -> bool:
+    return result.outcome in {"failed", "error", "skipped", "xfailed", "xpassed"} and (
+        result.outcome_subtype != MANUAL_OUTCOME_SUBTYPE
+    )
 
 
 def _result_label(result: ItemResult) -> str:
@@ -701,12 +758,19 @@ def _print_terminal(
     if ui.verbose == 1 and verbose_results:
         grouped: dict[str, list[str]] = defaultdict(list)
         for result in results:
-            grouped[_variant_label(result.nodeid)].append(result.outcome)
+            grouped[_variant_label(result.nodeid)].append(_display_outcome(result))
         for label, outcomes in grouped.items():
             outcome = next(
                 (
                     name
-                    for name in ("error", "failed", "xpassed", "xfailed", "skipped")
+                    for name in (
+                        "error",
+                        "failed",
+                        "xpassed",
+                        "xfailed",
+                        "skipped",
+                        "manual",
+                    )
                     if name in outcomes
                 ),
                 "passed",
@@ -727,9 +791,10 @@ def _print_terminal(
         elif ui.verbose < 2:
             continue
         elif verbose_results:
+            display_outcome = _display_outcome(result)
             ui.out.print(
                 Text.assemble(
-                    (result.outcome.upper(), _outcome_style(result.outcome)),
+                    (display_outcome.upper(), _outcome_style(display_outcome)),
                     f" {_result_label(result)}",
                 ),
                 soft_wrap=True,
@@ -741,21 +806,24 @@ def _print_terminal(
         ui.out.rule(Text("warnings summary", style="bold yellow"))
         for warning in warnings:
             ui.out.print(warning, markup=False, emoji=False, soft_wrap=True)
-    noteworthy = [
-        result
-        for result in results
-        if result.outcome in {"failed", "error", "skipped", "xfailed", "xpassed"}
-    ]
+    noteworthy = [result for result in results if _noteworthy(result)]
     if noteworthy and ui.quiet < 2:
         ui.out.rule("short test summary info")
         for result in noteworthy:
+            display_outcome = _display_outcome(result)
             style = (
                 "bold red" if result.outcome in {"failed", "error"} else "bold yellow"
             )
+            reason = (
+                f" — {result.reason}"
+                if result.outcome == "skipped" and result.reason
+                else ""
+            )
             ui.out.print(
                 Text.assemble(
-                    (f"{result.outcome.upper():8}", style),
+                    (f"{display_outcome.upper():8}", style),
                     f" {_result_label(result)}",
+                    reason,
                 ),
                 soft_wrap=True,
             )
@@ -908,7 +976,15 @@ class NativeReporter:
     def _progress_description(self) -> str:
         counts = " ".join(
             f"{self.outcome_counts[name]} {name}"
-            for name in ("failed", "error", "passed", "skipped", "xfailed", "xpassed")
+            for name in (
+                "failed",
+                "error",
+                "passed",
+                "skipped",
+                "manual",
+                "xfailed",
+                "xpassed",
+            )
             if self.outcome_counts[name]
         )
         completed = len(self.completed)
@@ -921,10 +997,11 @@ class NativeReporter:
         self.completed.add(nodeid)
         phases = self.phases_by_nodeid[nodeid]
         result = _item_result(nodeid, phases)
-        self.outcome_counts[result.outcome] += 1
+        display_outcome = _display_outcome(result)
+        self.outcome_counts[display_outcome] += 1
         label = _variant_label(nodeid)
         self.variant_completed[label] += 1
-        self.variant_outcomes[label][result.outcome] += 1
+        self.variant_outcomes[label][display_outcome] += 1
         if self.progress is not None and self.progress_task is not None:
             self.progress.update(
                 self.progress_task,
@@ -934,7 +1011,7 @@ class NativeReporter:
         if self.context.verbose >= 2:
             self.context.out.print(
                 Text.assemble(
-                    (result.outcome.upper(), _outcome_style(result.outcome)),
+                    (display_outcome.upper(), _outcome_style(display_outcome)),
                     f" {_result_label(result)}",
                 ),
                 soft_wrap=True,
@@ -947,7 +1024,14 @@ class NativeReporter:
             outcome = next(
                 (
                     name
-                    for name in ("error", "failed", "xpassed", "xfailed", "skipped")
+                    for name in (
+                        "error",
+                        "failed",
+                        "xpassed",
+                        "xfailed",
+                        "skipped",
+                        "manual",
+                    )
                     if name in outcomes
                 ),
                 "passed",
@@ -1034,6 +1118,8 @@ def _outcome_style(outcome: str) -> str:
         return "bold red"
     if outcome == "passed":
         return "bold green"
+    if outcome == MANUAL_OUTCOME_SUBTYPE:
+        return "bold cyan"
     return "bold yellow"
 
 
@@ -1110,10 +1196,13 @@ def _write_junit(path: Path, results: Sequence[ItemResult]) -> None:
             )
             error.text = _xml_safe(result.detail)
         elif result.outcome in {"skipped", "xfailed"}:
+            attributes = {"message": _xml_safe(result.reason or "skipped")}
+            if result.outcome_subtype == MANUAL_OUTCOME_SUBTYPE:
+                attributes["type"] = MANUAL_OUTCOME_SUBTYPE
             ET.SubElement(
                 testcase,
                 "skipped",
-                {"message": _xml_safe(result.reason or "skipped")},
+                attributes,
             )
 
         stdout = "\n".join(

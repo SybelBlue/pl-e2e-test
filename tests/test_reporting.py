@@ -33,6 +33,8 @@ def _phase(
     detail: str | None = None,
     wasxfail: str | None = None,
     source_location: dict[str, object] | None = None,
+    outcome_subtype: str | None = None,
+    skip_reason: str | None = None,
 ) -> dict[str, object]:
     phase: dict[str, object] = {
         "nodeid": nodeid,
@@ -46,6 +48,10 @@ def _phase(
         phase["wasxfail"] = wasxfail
     if source_location is not None:
         phase["source_location"] = source_location
+    if outcome_subtype is not None:
+        phase["outcome_subtype"] = outcome_subtype
+    if skip_reason is not None:
+        phase["skip_reason"] = skip_reason
     return phase
 
 
@@ -130,6 +136,56 @@ def test_merge_reports_writes_terminal_and_junit(
         "time": "2.250000",
     }
     assert [case.attrib["name"] for case in suite.findall("testcase")] == full
+
+
+def test_merge_reports_manual_skips_separately_from_noteworthy_skips(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    full = ["manual-grade", "unsupported-question"]
+    report = tmp_path / "report.pl-e2e-report.json"
+    phases = [
+        _phase(full[0], "setup", "passed"),
+        _phase(
+            full[0],
+            "call",
+            "skipped",
+            detail="legacy manual detail",
+            outcome_subtype="manual",
+            skip_reason="question is configured for manual grading",
+        ),
+        _phase(full[0], "teardown", "passed"),
+        _phase(full[1], "setup", "passed"),
+        _phase(
+            full[1],
+            "call",
+            "skipped",
+            detail="legacy unsupported detail",
+            skip_reason="question type is not supported",
+        ),
+        _phase(full[1], "teardown", "passed"),
+    ]
+    _write_report(report, Shard(1, 1), full, full, phases)
+    junit = tmp_path / "combined.xml"
+
+    assert merge_reports([report], junit) == 0
+
+    output = capsys.readouterr().out
+    assert "SKIPPED  unsupported-question — question type is not supported" in output
+    assert "SKIPPED  manual-grade" not in output
+    assert "1 skipped, 1 manual; combined test time: 1.50s" in output
+    suite = ET.parse(junit).getroot().find("testsuite")
+    assert suite is not None
+    assert suite.attrib["skipped"] == "2"
+    cases = suite.findall("testcase")
+    manual = cases[0].find("skipped")
+    unsupported = cases[1].find("skipped")
+    assert manual is not None
+    assert manual.attrib == {
+        "message": "question is configured for manual grading",
+        "type": "manual",
+    }
+    assert unsupported is not None
+    assert unsupported.attrib == {"message": "question type is not supported"}
 
 
 def test_merge_reports_preserves_preformatted_failure_output(tmp_path: Path) -> None:
@@ -498,4 +554,28 @@ def test_merge_rejects_invalid_expected_error_audit(tmp_path: Path) -> None:
     report.write_text(json.dumps(payload), encoding="utf-8")
 
     with pytest.raises(ReportError, match="matched unknown expected-error group"):
+        merge_reports([report], tmp_path / "combined.xml")
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("outcome_subtype", "unknown", "outcome_subtype is invalid"),
+        ("skip_reason", 42, "skip_reason is invalid"),
+    ],
+)
+def test_merge_rejects_invalid_outcome_metadata(
+    tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    nodeid = "test"
+    report = tmp_path / "only.pl-e2e-report.json"
+    phases = [
+        _phase(nodeid, "setup", "passed"),
+        _phase(nodeid, "call", "skipped"),
+        _phase(nodeid, "teardown", "passed"),
+    ]
+    phases[1][field] = value
+    _write_report(report, Shard(1, 1), [nodeid], [nodeid], phases)
+
+    with pytest.raises(ReportError, match=message):
         merge_reports([report], tmp_path / "combined.xml")
