@@ -87,6 +87,7 @@ def _assert_test_submission_coverage(
 ) -> None:
     raw_submitted_answers = data["raw_submitted_answers"]
     missing: list[str] = []
+    not_full: list[str] = []
     for name in answer_names:
         has_raw_submission = any(
             _associated_answer_name(raw_name, answer_names) == name
@@ -95,23 +96,42 @@ def _assert_test_submission_coverage(
         )
         partial_score = data["partial_scores"].get(name)
         score = partial_score.get("score") if isinstance(partial_score, dict) else None
+        if not has_raw_submission or score is None:
+            missing.append(name)
+            continue
         has_full_partial_score = (
             isinstance(score, (int, float))
             and not isinstance(score, bool)
             and float(score) == 1
         )
-        if not has_raw_submission or not has_full_partial_score:
-            missing.append(name)
+        if not has_full_partial_score:
+            details = [f"score={score!r}", "expected 1"]
+            if (
+                isinstance(partial_score, dict)
+                and partial_score.get("feedback") is not None
+            ):
+                details.append(f"feedback={partial_score['feedback']!r}")
+            if data["feedback"].get(name) is not None:
+                details.append(f"question feedback={data['feedback'][name]!r}")
+            not_full.append(f"{name} ({', '.join(details)})")
 
+    messages: list[str] = []
     if missing:
-        raise HarnessError(
+        messages.append(
             "correct test phase did not provide complete submissions for: "
             + ", ".join(missing)
             + ". Implement test(element_html, data) in the owning element or "
             "test(data) in question server.py; populate raw_submitted_answers "
-            "with the answer name or namespaced child keys and set "
-            "partial_scores[answer_name].score to 1"
+            "with the answer name or namespaced child keys and provide "
+            "expected grading results in partial_scores"
         )
+    if not_full:
+        messages.append(
+            "correct test submissions did not receive full credit: "
+            + "; ".join(not_full)
+        )
+    if messages:
+        raise HarnessError("\n".join(messages))
 
 
 def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> None:

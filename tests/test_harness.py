@@ -347,6 +347,7 @@ def test_missing_test_submission_fails_before_parse_with_instructions(
     assert "complete submissions for: diagram" in message
     assert "test(element_html, data)" in message
     assert "test(data) in question server.py" in message
+    assert "score to 1" not in message
     assert "parse" not in backend.phases
 
 
@@ -359,13 +360,9 @@ def test_missing_test_submission_fails_before_parse_with_instructions(
             '    data["raw_submitted_answers"]["diagram"] = None\n'
             '    data["partial_scores"]["diagram"] = {"score": 1}\n'
         ),
-        (
-            '    data["raw_submitted_answers"]["diagram"] = "{}"\n'
-            '    data["partial_scores"]["diagram"] = {"score": 0}\n'
-        ),
     ],
 )
-def test_correct_test_requires_non_null_raw_value_and_full_parent_score(
+def test_correct_test_requires_non_null_raw_value_and_parent_score(
     tmp_path: Path, test_body: str
 ) -> None:
     harness = _answer_harness(
@@ -381,6 +378,89 @@ def test_correct_test_requires_non_null_raw_value_and_full_parent_score(
         match="correct test phase did not provide complete submissions for: diagram",
     ):
         harness.run_grade(0)
+
+
+@pytest.mark.parametrize(
+    ("score", "partial_feedback", "question_feedback"),
+    [
+        (0, None, None),
+        (
+            0.86,
+            [
+                {
+                    "correct": False,
+                    "feedback_text": "Check the formula and domain of the right branch.",
+                }
+            ],
+            None,
+        ),
+        (0.5, "The curve does not match.", "Check the endpoints."),
+    ],
+)
+def test_correct_test_reports_insufficient_credit_with_score_and_feedback(
+    tmp_path: Path,
+    score: float,
+    partial_feedback: Any,
+    question_feedback: str | None,
+) -> None:
+    backend = RecordingBackend()
+    partial_score = {"score": score}
+    if partial_feedback is not None:
+        partial_score["feedback"] = partial_feedback
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html='<custom-answer answers-name="diagram"></custom-answer>',
+        selector="custom-answer",
+        server_source=(
+            "def test(data):\n"
+            '    data["raw_submitted_answers"]["diagram-sketchresponse-submission"] = "{}"\n'
+            f'    data["partial_scores"]["diagram"] = {partial_score!r}\n'
+            f'    data["feedback"]["diagram"] = {question_feedback!r}\n'
+        ),
+    )
+
+    with pytest.raises(HarnessError) as exc_info:
+        harness.run_grade(0)
+
+    message = str(exc_info.value)
+    assert message.startswith("correct test submissions did not receive full credit:")
+    assert f"diagram (score={score!r}, expected 1" in message
+    if partial_feedback is not None:
+        assert f"feedback={partial_feedback!r}" in message
+    if question_feedback is not None:
+        assert f"question feedback={question_feedback!r}" in message
+    assert "complete submissions" not in message
+    assert "Implement test" not in message
+    assert "score to 1" not in message
+    assert "parse" not in backend.phases
+    assert "grade" not in backend.phases
+
+
+def test_correct_test_reports_both_missing_submission_and_insufficient_credit(
+    tmp_path: Path,
+) -> None:
+    harness = _answer_harness(
+        tmp_path,
+        RecordingBackend(),
+        html=(
+            '<custom-answer answers-name="missing"></custom-answer>'
+            '<custom-answer answers-name="partial"></custom-answer>'
+        ),
+        selector="custom-answer",
+        server_source=(
+            "def test(data):\n"
+            '    data["raw_submitted_answers"]["partial"] = "{}"\n'
+            '    data["partial_scores"]["partial"] = {"score": 0.5}\n'
+        ),
+    )
+
+    with pytest.raises(HarnessError) as exc_info:
+        harness.run_grade(0)
+
+    message = str(exc_info.value)
+    assert "complete submissions for: missing." in message
+    assert "full credit: partial (score=0.5, expected 1)" in message
 
 
 def test_compound_answer_uses_parsed_children_and_parent_partial_score(
