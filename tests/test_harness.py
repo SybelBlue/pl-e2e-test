@@ -7,7 +7,7 @@ import pytest
 
 from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase, validate_serializable
-from prairielearn_e2e.errors import HarnessError
+from prairielearn_e2e.errors import HarnessError, UnsupportedQuestion
 from prairielearn_e2e.harness import _associated_answer_name
 
 
@@ -236,6 +236,108 @@ def test_custom_config_applies_to_render_and_grade(tmp_path: Path) -> None:
     )
     configured.run_render(0)
     assert configured.run_grade(0).score == 1
+
+
+def test_grading_uses_only_answers_visible_after_question_prepare(
+    tmp_path: Path,
+) -> None:
+    backend = RecordingBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html=(
+            '<pl-input answers-name="first"></pl-input>'
+            '{{#params.show_second}}<pl-input answers-name="second"></pl-input>'
+            "{{/params.show_second}}"
+        ),
+        selector="pl-input",
+        server_source=(
+            "def generate(data):\n"
+            '    data["params"]["show_second"] = True\n'
+            "def prepare(data):\n"
+            '    data["params"]["show_second"] = False\n'
+            "def test(data):\n"
+            '    data["raw_submitted_answers"]["first"] = "yes"\n'
+            '    data["partial_scores"]["first"] = {"score": 1}\n'
+        ),
+    )
+
+    result = harness.run_grade(0)
+
+    assert result.answer_names == ("first",)
+    assert result.score == 1
+
+
+def test_grade_skips_variant_with_only_display_elements(tmp_path: Path) -> None:
+    backend = RecordingBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html='<pl-sketch answers-name="diagram" read-only="true"></pl-sketch>',
+        selector="pl-sketch",
+    )
+
+    harness.run_render(0)
+    with pytest.raises(
+        UnsupportedQuestion, match="no gradable answers for this variant"
+    ):
+        harness.run_grade(0)
+    assert "parse" not in backend.phases
+    assert "grade" not in backend.phases
+
+
+def test_custom_grade_without_declared_names_still_runs(tmp_path: Path) -> None:
+    backend = RecordingBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html="<p>Custom grading</p>",
+        selector="pl-input",
+        server_source=(
+            "def test(data):\n"
+            '    data["raw_submitted_answers"]["custom"] = "yes"\n'
+            '    data["partial_scores"]["custom"] = {"score": 1}\n'
+            "def grade(data):\n"
+            '    assert data["submitted_answers"]["custom"] == "yes"\n'
+        ),
+    )
+
+    assert harness.run_grade(0).score == 1
+    assert "grade" in backend.phases
+
+
+@pytest.mark.parametrize("file_parsed", [True, False])
+def test_file_only_submission_checks_parse_without_requiring_a_score(
+    tmp_path: Path, file_parsed: bool
+) -> None:
+    backend = RecordingBackend()
+    server_source = (
+        "def test(data):\n"
+        '    data["raw_submitted_answers"]["transport"] = "file data"\n'
+    )
+    if file_parsed:
+        server_source += (
+            "def parse(data):\n"
+            '    data["submitted_answers"].pop("transport")\n'
+            '    data["submitted_answers"]["_files"] = [{"name": "notes.txt"}]\n'
+        )
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html="<p>Upload your work</p>",
+        selector="pl-input",
+        server_source=server_source,
+    )
+
+    if file_parsed:
+        result = harness.run_grade(0)
+        assert result.submitted_answers == {"_files": [{"name": "notes.txt"}]}
+        assert result.score == 0
+        assert result.partial_scores == {}
+        assert backend.phases[-2:] == ["render", "file"]
+    else:
+        with pytest.raises(HarnessError, match="correct submission received score 0"):
+            harness.run_grade(0)
 
 
 def test_element_owned_answer_supplies_submission_without_correct_answer(

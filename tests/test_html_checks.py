@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import lxml.html
 import pytest
 
 from prairielearn_e2e.errors import HarnessError
@@ -54,3 +55,19 @@ def test_malformed_or_duplicate_answer_names_are_rejected(
 ) -> None:
     with pytest.raises(HarnessError, match=match):
         validate_declared_answers(html, {}, False)
+
+
+def test_css_selector_fallback_ignores_html_comments(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def unavailable_selector(_element: lxml.html.HtmlElement, _selector: str) -> None:
+        raise ImportError("cssselect is unavailable")
+
+    monkeypatch.setattr(lxml.html.HtmlElement, "cssselect", unavailable_selector)
+    html = (
+        "<!-- root comment -->"
+        '<div><!-- nested comment --><pl-sketch answers-name="graph" read-only="true">'
+        "</pl-sketch></div>"
+    )
+
+    assert non_gradable_answer_names(html) == {"graph"}

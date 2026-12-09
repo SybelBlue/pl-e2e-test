@@ -42,7 +42,8 @@ def _select_elements(fragment: Any, selector: str) -> list[Any]:
         return [
             element
             for element in candidates
-            if element.tag.lower() == expected_tag
+            if isinstance(element.tag, str)
+            and element.tag.lower() == expected_tag
             and (
                 expected_attribute is None
                 or element.get(expected_attribute) == expected_value

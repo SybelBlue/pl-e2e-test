@@ -141,11 +141,19 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
         )
     if not data["gradable"]:
         raise HarnessError("correct submission was marked ungradable")
-    if float(data["score"]) != 1:
+    submitted_answers = data["submitted_answers"]
+    files = submitted_answers.get("_files")
+    file_only = (
+        not answer_names
+        and not data["partial_scores"]
+        and submitted_answers.keys() == {"_files"}
+        and isinstance(files, list)
+        and bool(files)
+    )
+    if not file_only and float(data["score"]) != 1:
         raise HarnessError(
             f"correct submission received score {data['score']!r}, expected 1"
         )
-    submitted_answers = data["submitted_answers"]
     unparsed: list[str] = []
     for raw_name in data["raw_submitted_answers"]:
         parent_name = _associated_answer_name(raw_name, answer_names)
@@ -396,8 +404,8 @@ class QuestionHarness:
                 return None
 
             prepare = self._phase_data("prepare", base)
-            prepared_html = self._template(source, prepare)
-            self.backend.process("prepare", prepared_html, prepare)
+            prepare_html = self._template(source, prepare)
+            self.backend.process("prepare", prepare_html, prepare)
             server.invoke("prepare", prepare)
             base.update(
                 params=prepare["params"], correct_answers=prepare["correct_answers"]
@@ -405,6 +413,8 @@ class QuestionHarness:
             if through == "prepare":
                 return None
 
+            # Question prepare hooks can hide inputs for later tutorial stages.
+            prepared_html = self._template(source, base)
             show_correct = metadata.get("showCorrectAnswer", True)
             answer_names = validate_declared_answers(
                 prepared_html, base["correct_answers"], show_correct, self.config
@@ -429,6 +439,15 @@ class QuestionHarness:
 
             test = self._phase_data("test", base, test_type="correct")
             self._process("test", source, test, server)
+            if not tested_answer_names and not any(
+                test[field]
+                for field in (
+                    "raw_submitted_answers",
+                    "partial_scores",
+                    "format_errors",
+                )
+            ):
+                raise UnsupportedQuestion("no gradable answers for this variant")
             _aggregate_score(test, metadata.get("partialCredit", True))
             _assert_test_submission_coverage(test, tested_answer_names)
 

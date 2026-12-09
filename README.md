@@ -431,6 +431,12 @@ reason and may name only `generate`, `prepare`, `render`, or `grade`. Manual-gra
 questions automatically classify only the grade check as `MANUAL`; it remains a
 non-failing skip rather than a passed lifecycle check.
 
+For staged tutorials, grade checks exercise the answers present after the question's
+prepare hook. Variants with no gradable answers or test submission skip the grade
+check and still run the generation, preparation, and render checks.
+File-only submissions are checked through the lifecycle without requiring an
+automatic grade.
+
 Prefer `expected_errors` to a skip when the lifecycle can run far enough to expose a
 known upstream defect. Each rule requires a human-readable reason or issue URL and
 exactly one matcher: either `type`, containing a fully qualified exception type, or
