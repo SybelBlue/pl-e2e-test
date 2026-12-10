@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import copy
 import io
 import random
@@ -17,7 +18,11 @@ from .config import DEFAULT_CONFIG, HarnessConfig
 from .contract import PHASE_FIELDS, Phase
 from .discovery import QuestionCase
 from .errors import HarnessError, UnsupportedQuestion
-from .html_checks import non_gradable_answer_names, validate_declared_answers
+from .html_checks import (
+    has_unnamed_submission_elements,
+    non_gradable_answer_names,
+    validate_declared_answers,
+)
 from .metadata import default_preferences, validate_question_metadata
 from .server import ServerModule
 
@@ -134,6 +139,23 @@ def _assert_test_submission_coverage(
         raise HarnessError("\n".join(messages))
 
 
+def _assert_submitted_files(files: Any) -> None:
+    if not isinstance(files, list) or not files:
+        raise HarnessError("submitted_answers['_files'] must be a non-empty list")
+    for index, file in enumerate(files):
+        path = f"submitted_answers['_files'][{index}]"
+        name = file.get("name") if isinstance(file, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            raise HarnessError(f"{path} must be an object with a non-empty file name")
+        contents = file.get("contents")
+        if not isinstance(contents, str) or not contents:
+            raise HarnessError(f"{path} must have non-empty base64 contents")
+        try:
+            base64.b64decode(contents, validate=True)
+        except ValueError as exc:
+            raise HarnessError(f"{path} has invalid base64 contents") from exc
+
+
 def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> None:
     if data["format_errors"]:
         raise HarnessError(
@@ -142,15 +164,13 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
     if not data["gradable"]:
         raise HarnessError("correct submission was marked ungradable")
     submitted_answers = data["submitted_answers"]
-    files = submitted_answers.get("_files")
-    file_only = (
+    if (
         not answer_names
         and not data["partial_scores"]
-        and submitted_answers.keys() == {"_files"}
-        and isinstance(files, list)
-        and bool(files)
-    )
-    if not file_only and float(data["score"]) != 1:
+        and "_files" in submitted_answers
+    ):
+        _assert_submitted_files(submitted_answers["_files"])
+    elif float(data["score"]) != 1:
         raise HarnessError(
             f"correct submission received score {data['score']!r}, expected 1"
         )
@@ -438,7 +458,7 @@ class QuestionHarness:
                 return None
 
             test = self._phase_data("test", base, test_type="correct")
-            self._process("test", source, test, server)
+            _, processed = self._process("test", source, test, server)
             if not tested_answer_names and not any(
                 test[field]
                 for field in (
@@ -447,7 +467,17 @@ class QuestionHarness:
                     "format_errors",
                 )
             ):
-                raise UnsupportedQuestion("no gradable answers for this variant")
+                course_element_tags = {
+                    tag
+                    for tag in processed
+                    if self.backend.elements[tag]["type"] == "course"
+                }
+                if not has_unnamed_submission_elements(
+                    prepared_html, course_element_tags, self.config
+                ):
+                    raise UnsupportedQuestion(
+                        f"{self.question.qid} (seed {seed}): no gradable answers for this variant"
+                    )
             _aggregate_score(test, metadata.get("partialCredit", True))
             _assert_test_submission_coverage(test, tested_answer_names)
 

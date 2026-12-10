@@ -279,11 +279,44 @@ def test_grade_skips_variant_with_only_display_elements(tmp_path: Path) -> None:
 
     harness.run_render(0)
     with pytest.raises(
-        UnsupportedQuestion, match="no gradable answers for this variant"
+        UnsupportedQuestion, match=r"example \(seed 17\): no gradable answers"
     ):
-        harness.run_grade(0)
+        harness.run_grade(17)
     assert "parse" not in backend.phases
     assert "grade" not in backend.phases
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        '<pl-file-upload file-names="a.py"></pl-file-upload>',
+        "<pl-course-input></pl-course-input>",
+        '<input name="custom">',
+    ],
+)
+def test_missing_correct_submission_fails_for_unnamed_inputs(
+    tmp_path: Path, html: str
+) -> None:
+    harness, _ = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(html, encoding="utf-8")
+    (harness.question.directory / "server.py").unlink()
+
+    core_elements = tmp_path / "core-elements"
+    for element in (
+        core_elements / "pl-file-upload",
+        tmp_path / "elements" / "pl-course-input",
+    ):
+        element.mkdir(parents=True)
+        (element / "info.json").write_text('{"controller": "element.py"}')
+        (element / "element.py").write_text(
+            'def render(element_html, data):\n    return "<p>Answer here</p>"\n'
+        )
+
+    backend = PrairieLearnBackend(
+        course_root=tmp_path, core_elements_path=core_elements, commit="test"
+    )
+    with pytest.raises(HarnessError, match="correct submission received score 0"):
+        QuestionHarness(harness.question, backend).run_grade(0)
 
 
 def test_custom_grade_without_declared_names_still_runs(tmp_path: Path) -> None:
@@ -306,21 +339,41 @@ def test_custom_grade_without_declared_names_still_runs(tmp_path: Path) -> None:
     assert "grade" in backend.phases
 
 
-@pytest.mark.parametrize("file_parsed", [True, False])
+@pytest.mark.parametrize(
+    ("files", "error"),
+    [
+        ([{"name": "notes.txt", "contents": "YW5zd2Vy"}], None),
+        (None, "correct submission received score 0"),
+        ([None], r"\[0\].*file name"),
+        ([{"contents": "YW5zd2Vy"}], r"\[0\].*file name"),
+        ([{"name": "notes.txt", "contents": ""}], r"\[0\].*base64 contents"),
+        (
+            [
+                {"name": "notes.txt", "contents": "YW5zd2Vy"},
+                {"name": "other.txt", "contents": "not base64!"},
+            ],
+            r"\[1\].*base64 contents",
+        ),
+    ],
+)
 def test_file_only_submission_checks_parse_without_requiring_a_score(
-    tmp_path: Path, file_parsed: bool
+    tmp_path: Path, files: list[dict[str, str] | None] | None, error: str | None
 ) -> None:
     backend = RecordingBackend()
     server_source = (
         "def test(data):\n"
-        '    data["raw_submitted_answers"]["transport"] = "file data"\n'
+        '    data["raw_submitted_answers"]["_file_editor_abc"] = "YW5zd2Vy"\n'
     )
-    if file_parsed:
+    if files is not None:
         server_source += (
-            "def parse(data):\n"
-            '    data["submitted_answers"].pop("transport")\n'
-            '    data["submitted_answers"]["_files"] = [{"name": "notes.txt"}]\n'
+            f'def parse(data):\n    data["submitted_answers"]["_files"] = {files!r}\n'
         )
+        if error is None:
+            server_source += (
+                '    data["submitted_answers"]["_upload_metadata"] = None\n'
+            )
+        else:
+            server_source += '    data["submitted_answers"].pop("_file_editor_abc")\n'
     harness = _answer_harness(
         tmp_path,
         backend,
@@ -329,15 +382,20 @@ def test_file_only_submission_checks_parse_without_requiring_a_score(
         server_source=server_source,
     )
 
-    if file_parsed:
-        result = harness.run_grade(0)
-        assert result.submitted_answers == {"_files": [{"name": "notes.txt"}]}
-        assert result.score == 0
-        assert result.partial_scores == {}
-        assert backend.phases[-2:] == ["render", "file"]
-    else:
-        with pytest.raises(HarnessError, match="correct submission received score 0"):
+    if error is not None:
+        with pytest.raises(HarnessError, match=error):
             harness.run_grade(0)
+        return
+
+    result = harness.run_grade(0)
+    assert result.submitted_answers == {
+        "_file_editor_abc": "YW5zd2Vy",
+        "_upload_metadata": None,
+        "_files": files,
+    }
+    assert result.score == 0
+    assert result.partial_scores == {}
+    assert backend.phases[-2:] == ["render", "file"]
 
 
 def test_element_owned_answer_supplies_submission_without_correct_answer(

@@ -12,6 +12,15 @@ from .errors import HarnessError
 _SIMPLE_CSS_SELECTOR = re.compile(
     r"^(?P<tag>[A-Za-z][\w-]*)(?:\[(?P<attribute>[\w-]+)=(?:\"(?P<double>[^\"]*)\"|'(?P<single>[^']*)'|(?P<bare>[^\]]+))\])?$"
 )
+_FILE_SUBMISSION_TAGS = frozenset(
+    {
+        "pl-file-editor",
+        "pl-file-upload",
+        "pl-image-capture",
+        "pl-rich-text-editor",
+        "pl-workspace",
+    }
+)
 
 
 def _select_elements(fragment: Any, selector: str) -> list[Any]:
@@ -126,6 +135,39 @@ def non_gradable_answer_names(
     """
 
     return _answer_names_matching_selectors(html, config.non_gradable_answer_selectors)
+
+
+def has_unnamed_submission_elements(
+    html: str, course_element_tags: set[str], config: HarnessConfig
+) -> bool:
+    """Check for submission inputs that can work without an ``answers-name``.
+
+    Course elements can build their own submission fields. Treat them as
+    potential inputs unless a display-only selector identifies them.
+    """
+    for fragment in lxml.html.fragments_fromstring(html):
+        if isinstance(fragment, str):
+            continue
+        candidates = {
+            element
+            for element in fragment.iter()
+            if isinstance(element.tag, str)
+            and (
+                element.tag.replace("_", "-") in _FILE_SUBMISSION_TAGS
+                or element.tag in course_element_tags
+                or (
+                    element.tag in {"input", "select", "textarea"}
+                    and element.get("name")
+                )
+            )
+        }
+        if not candidates:
+            continue
+        for selector in config.non_gradable_answer_selectors:
+            candidates.difference_update(_select_elements(fragment, selector))
+        if candidates:
+            return True
+    return False
 
 
 def validate_declared_answers(

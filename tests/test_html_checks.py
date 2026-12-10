@@ -60,10 +60,10 @@ def test_malformed_or_duplicate_answer_names_are_rejected(
 def test_css_selector_fallback_ignores_html_comments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def unavailable_selector(_element: lxml.html.HtmlElement, _selector: str) -> None:
+    def unavailable_selector(_element: lxml.html.HtmlMixin, _selector: str) -> None:
         raise ImportError("cssselect is unavailable")
 
-    monkeypatch.setattr(lxml.html.HtmlElement, "cssselect", unavailable_selector)
+    monkeypatch.setattr(lxml.html.HtmlMixin, "cssselect", unavailable_selector)
     html = (
         "<!-- root comment -->"
         '<div><!-- nested comment --><pl-sketch answers-name="graph" read-only="true">'
