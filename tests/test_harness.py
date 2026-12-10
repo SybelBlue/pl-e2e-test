@@ -7,7 +7,7 @@ import pytest
 
 from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase, validate_serializable
-from prairielearn_e2e.errors import HarnessError, UnsupportedQuestion
+from prairielearn_e2e.errors import HarnessError
 from prairielearn_e2e.harness import _associated_answer_name
 
 
@@ -268,7 +268,45 @@ def test_grading_uses_only_answers_visible_after_question_prepare(
     assert result.score == 1
 
 
-def test_grade_skips_variant_with_only_display_elements(tmp_path: Path) -> None:
+def test_question_config_ignores_explicit_answer_names(tmp_path: Path) -> None:
+    backend = RecordingBackend()
+    harness = _answer_harness(
+        tmp_path,
+        backend,
+        html=(
+            '<pl-input answers-name="answer"></pl-input>'
+            '<pl-input answers-name="answer-later"></pl-input>'
+        ),
+        selector="unused",
+        server_source=(
+            "def generate(data):\n"
+            '    data["correct_answers"]["answer"] = "yes"\n'
+            "def test(data):\n"
+            '    data["raw_submitted_answers"]["answer-part"] = "yes"\n'
+            '    data["raw_submitted_answers"]["answer-later-part"] = "later"\n'
+            '    data["partial_scores"]["answer"] = {"score": 1}\n'
+            "def parse(data):\n"
+            '    data["submitted_answers"].pop("answer-later-part")\n'
+        ),
+    )
+
+    with pytest.raises(
+        HarnessError, match="non-null correct answers for: answer-later"
+    ):
+        harness.run_render(0)
+
+    harness.question.e2e_config_path.write_text(
+        '{"ignore_answer_names": ["answer-later"]}', encoding="utf-8"
+    )
+
+    harness.run_render(0)
+    result = harness.run_grade(0)
+    assert result.answer_names == ("answer", "answer-later")
+    assert result.submitted_answers == {"answer-part": "yes"}
+    assert result.score == 1
+
+
+def test_grade_runs_for_variant_with_only_display_elements(tmp_path: Path) -> None:
     backend = RecordingBackend()
     harness = _answer_harness(
         tmp_path,
@@ -278,12 +316,10 @@ def test_grade_skips_variant_with_only_display_elements(tmp_path: Path) -> None:
     )
 
     harness.run_render(0)
-    with pytest.raises(
-        UnsupportedQuestion, match=r"example \(seed 17\): no gradable answers"
-    ):
+    with pytest.raises(HarnessError, match="correct submission received score 0"):
         harness.run_grade(17)
-    assert "parse" not in backend.phases
-    assert "grade" not in backend.phases
+    assert "parse" in backend.phases
+    assert "grade" in backend.phases
 
 
 @pytest.mark.parametrize(

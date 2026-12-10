@@ -406,12 +406,13 @@ test hook that serializes its prepared correct tray and blank state.
 
 ### Question-local configuration
 
-Store saved concrete seeds, narrow phase skips, and expected upstream errors in
-`.question-e2e.json` beside the question's `info.json`:
+Store saved concrete seeds, answer exclusions, narrow phase skips, and expected
+upstream errors in `.question-e2e.json` beside the question's `info.json`:
 
 ```json
 {
   "regression_seeds": [1843927501],
+  "ignore_answer_names": ["later_stage_input"],
   "skip_methods": {
     "grade": "Temporarily blocked by an upstream issue"
   },
@@ -431,12 +432,13 @@ reason and may name only `generate`, `prepare`, `render`, or `grade`. Manual-gra
 questions automatically classify only the grade check as `MANUAL`; it remains a
 non-failing skip rather than a passed lifecycle check.
 
-For staged tutorials, grade checks exercise the answers present after the question's
-prepare hook. Variants with neither answer-producing elements nor a test submission
-skip the grade check and still run the generation, preparation, and render checks.
-Use `nonGradableSelectors` to identify display-only course elements, including those
-without `answers-name`. File-only submissions must produce named files with non-empty
-base64 contents and can complete the lifecycle without an automatic grade.
+Grade checks use the answers present after the question's `prepare` hook.
+`ignore_answer_names` lists exact `answers-name` values to exempt from individual
+correct-answer, submission, parse, and partial-score requirements. The question's
+lifecycle hooks still run and the harness checks the overall grade. For a display-only
+question, set `skip_methods.grade` to a reason to skip grading while keeping the other
+checks. File-only submissions must produce named files with non-empty base64 contents
+and can complete the lifecycle without an automatic grade.
 
 Prefer `expected_errors` to a skip when the lifecycle can run far enough to expose a
 known upstream defect. Each rule requires a human-readable reason or issue URL and

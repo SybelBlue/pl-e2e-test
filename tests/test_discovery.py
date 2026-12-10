@@ -192,6 +192,11 @@ def test_question_local_regression_seeds_are_isolated(tmp_path: Path) -> None:
     [
         ("[]", "top-level JSON value must be an object"),
         ('{"extra":true}', "unknown keys: extra"),
+        ('{"ignore_answer_names":"answer"}', "ignore_answer_names must be an array"),
+        (
+            '{"ignore_answer_names":[" "]}',
+            r"ignore_answer_names\[0\] must be a non-empty string",
+        ),
         ('{"skip_methods":[]}', "skip_methods must be an object"),
         (
             '{"skip_methods":{"grading":"not a method"}}',

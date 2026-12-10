@@ -18,11 +18,7 @@ from .config import DEFAULT_CONFIG, HarnessConfig
 from .contract import PHASE_FIELDS, Phase
 from .discovery import QuestionCase
 from .errors import HarnessError, UnsupportedQuestion
-from .html_checks import (
-    has_unnamed_submission_elements,
-    non_gradable_answer_names,
-    validate_declared_answers,
-)
+from .html_checks import non_gradable_answer_names, validate_declared_answers
 from .metadata import default_preferences, validate_question_metadata
 from .server import ServerModule
 
@@ -88,12 +84,14 @@ def _associated_answer_name(raw_name: str, answer_names: tuple[str, ...]) -> str
 
 
 def _assert_test_submission_coverage(
-    data: dict[str, Any], answer_names: tuple[str, ...]
+    data: dict[str, Any],
+    answer_names: tuple[str, ...],
+    tested_answer_names: tuple[str, ...],
 ) -> None:
     raw_submitted_answers = data["raw_submitted_answers"]
     missing: list[str] = []
     not_full: list[str] = []
-    for name in answer_names:
+    for name in tested_answer_names:
         has_raw_submission = any(
             _associated_answer_name(raw_name, answer_names) == name
             and raw_value is not None
@@ -156,7 +154,11 @@ def _assert_submitted_files(files: Any) -> None:
             raise HarnessError(f"{path} has invalid base64 contents") from exc
 
 
-def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> None:
+def _assert_full_credit(
+    data: dict[str, Any],
+    answer_names: tuple[str, ...],
+    tested_answer_names: tuple[str, ...],
+) -> None:
     if data["format_errors"]:
         raise HarnessError(
             f"correct submission has format errors: {data['format_errors']!r}"
@@ -165,7 +167,7 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
         raise HarnessError("correct submission was marked ungradable")
     submitted_answers = data["submitted_answers"]
     if (
-        not answer_names
+        not tested_answer_names
         and not data["partial_scores"]
         and "_files" in submitted_answers
     ):
@@ -177,7 +179,7 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
     unparsed: list[str] = []
     for raw_name in data["raw_submitted_answers"]:
         parent_name = _associated_answer_name(raw_name, answer_names)
-        if parent_name is None:
+        if parent_name not in tested_answer_names:
             continue
         if (
             submitted_answers.get(raw_name) is None
@@ -188,14 +190,16 @@ def _assert_full_credit(data: dict[str, Any], answer_names: tuple[str, ...]) -> 
         raise HarnessError(
             "raw submission fields did not parse successfully: " + ", ".join(unparsed)
         )
-    missing = [name for name in answer_names if name not in data["partial_scores"]]
+    missing = [
+        name for name in tested_answer_names if name not in data["partial_scores"]
+    ]
     if missing:
         raise HarnessError(
             "declared answers have no partial score: " + ", ".join(missing)
         )
     not_full = [
         name
-        for name in answer_names
+        for name in tested_answer_names
         if not isinstance(data["partial_scores"][name], dict)
         or data["partial_scores"][name].get("score") != 1
     ]
@@ -433,16 +437,22 @@ class QuestionHarness:
             if through == "prepare":
                 return None
 
-            # Question prepare hooks can hide inputs for later tutorial stages.
+            # Validate answers against the prepared state used by later phases.
             prepared_html = self._template(source, base)
             show_correct = metadata.get("showCorrectAnswer", True)
+            ignore_answer_names = self.question.e2e_config().ignore_answer_names
             answer_names = validate_declared_answers(
-                prepared_html, base["correct_answers"], show_correct, self.config
+                prepared_html,
+                base["correct_answers"],
+                show_correct,
+                self.config,
+                ignore_answer_names=ignore_answer_names,
+            )
+            untested_answer_names = ignore_answer_names | non_gradable_answer_names(
+                prepared_html, self.config
             )
             tested_answer_names = tuple(
-                name
-                for name in answer_names
-                if name not in non_gradable_answer_names(prepared_html, self.config)
+                name for name in answer_names if name not in untested_answer_names
             )
             rendered_question = self._render(
                 source, base, server, panel="question", show_correct=show_correct
@@ -458,28 +468,9 @@ class QuestionHarness:
                 return None
 
             test = self._phase_data("test", base, test_type="correct")
-            _, processed = self._process("test", source, test, server)
-            if not tested_answer_names and not any(
-                test[field]
-                for field in (
-                    "raw_submitted_answers",
-                    "partial_scores",
-                    "format_errors",
-                )
-            ):
-                course_element_tags = {
-                    tag
-                    for tag in processed
-                    if self.backend.elements[tag]["type"] == "course"
-                }
-                if not has_unnamed_submission_elements(
-                    prepared_html, course_element_tags, self.config
-                ):
-                    raise UnsupportedQuestion(
-                        f"{self.question.qid} (seed {seed}): no gradable answers for this variant"
-                    )
+            self._process("test", source, test, server)
             _aggregate_score(test, metadata.get("partialCredit", True))
-            _assert_test_submission_coverage(test, tested_answer_names)
+            _assert_test_submission_coverage(test, answer_names, tested_answer_names)
 
             parse = self._phase_data(
                 "parse",
@@ -511,7 +502,7 @@ class QuestionHarness:
             if grade["format_errors"]:
                 grade["gradable"] = False
             _aggregate_score(grade, metadata.get("partialCredit", True))
-            _assert_full_credit(grade, tested_answer_names)
+            _assert_full_credit(grade, answer_names, tested_answer_names)
 
             graded_base = {
                 **base,

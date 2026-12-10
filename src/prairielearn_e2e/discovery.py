@@ -49,6 +49,7 @@ class E2EConfig:
     skip_methods: dict[str, str]
     regression_seeds: tuple[int, ...]
     expected_errors: dict[str, tuple[ExpectedError, ...]] = field(default_factory=dict)
+    ignore_answer_names: frozenset[str] = frozenset()
 
 
 def load_e2e_config(config_path: Path) -> E2EConfig:
@@ -63,6 +64,7 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
 
     if unknown_keys := set(config) - {
         "expected_errors",
+        "ignore_answer_names",
         "regression_seeds",
         "skip_methods",
     }:
@@ -184,10 +186,22 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
         validated_regression_seeds.append(seed)
         seen_regression_seeds.add(seed)
 
+    ignore_answer_names = config.get("ignore_answer_names", [])
+    if not isinstance(ignore_answer_names, list):
+        raise HarnessError(f"{config_path}: ignore_answer_names must be an array")
+    validated_ignore_answer_names: set[str] = set()
+    for index, name in enumerate(ignore_answer_names):
+        if not isinstance(name, str) or not name.strip():
+            raise HarnessError(
+                f"{config_path}: ignore_answer_names[{index}] must be a non-empty string"
+            )
+        validated_ignore_answer_names.add(name)
+
     return E2EConfig(
         skip_methods=validated_skip_methods,
         regression_seeds=tuple(validated_regression_seeds),
         expected_errors=validated_expected_errors,
+        ignore_answer_names=frozenset(validated_ignore_answer_names),
     )
 
 

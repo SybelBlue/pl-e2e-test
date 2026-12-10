@@ -86,7 +86,7 @@ def test_wrong_correct_submission_fails_round_trip_assertion() -> None:
         "partial_scores": {"x": {"score": 0.5, "weight": 1}},
     }
     with pytest.raises(HarnessError, match="received score 0.5"):
-        _assert_full_credit(data, ("x",))
+        _assert_full_credit(data, ("x",), ("x",))
 
 
 def test_imported_sympy_test_function_is_not_a_server_hook(tmp_path: Path) -> None:
