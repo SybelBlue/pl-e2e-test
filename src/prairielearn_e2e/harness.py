@@ -44,6 +44,48 @@ class LifecycleResult:
 type LifecycleCheck = Literal["generate", "prepare", "references", "render", "grade"]
 
 
+class _MustacheObject(dict[str, Any]):
+    def __bool__(self) -> bool:
+        return True
+
+    def __str__(self) -> str:
+        return "[object Object]"
+
+
+class _MustacheArray(list[Any]):
+    def __str__(self) -> str:
+        return ",".join("" if item is None else str(item) for item in self)
+
+
+class _MustacheBoolean:
+    def __init__(self, value: bool) -> None:
+        self.value = value
+
+    def __bool__(self) -> bool:
+        return self.value
+
+    def __str__(self) -> str:
+        return "true" if self.value else "false"
+
+    def __eq__(self, other: object) -> bool:
+        # Chevron special-cases values equal to False when interpolating.
+        return isinstance(other, (bool, int)) and self.value == other
+
+
+def _mustache_view(value: Any) -> Any:
+    if isinstance(value, bool):
+        return _MustacheBoolean(value)
+    if isinstance(value, dict):
+        return _MustacheObject(
+            {key: _mustache_view(item) for key, item in value.items()}
+        )
+    if isinstance(value, list):
+        return _MustacheArray(_mustache_view(item) for item in value)
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return int(value)
+    return value
+
+
 class ReferencePrerequisiteError(Exception):
     """A lifecycle failure encountered while checking references."""
 
@@ -303,7 +345,7 @@ class QuestionHarness:
     @staticmethod
     def _template(source: str, data: dict[str, Any]) -> str:
         try:
-            return chevron.render(source, data)
+            return chevron.render(source, _mustache_view(data))
         except Exception as exc:
             raise HarnessError(
                 f"question.html Mustache rendering failed: {exc}"
@@ -314,10 +356,17 @@ class QuestionHarness:
         phase: Phase,
         source: str,
         data: dict[str, Any],
-        server: ServerModule,
+        seed: int,
     ) -> tuple[Any, set[str]]:
         html = self._template(source, data)
+        random.seed(seed)
+        np.random.seed(seed)
         result, processed = self.backend.process(phase, html, data)
+        random.seed(seed)
+        np.random.seed(seed)
+        server = ServerModule(
+            self.question.directory / "server.py", self.question.course_root
+        )
         if phase == "render":
             assert isinstance(result, str)
             result = server.invoke("render", data, result)
@@ -351,7 +400,7 @@ class QuestionHarness:
         self,
         source: str,
         base: dict[str, Any],
-        server: ServerModule,
+        seed: int,
         *,
         panel: str,
         show_correct: bool,
@@ -360,7 +409,7 @@ class QuestionHarness:
         state = self._render_data(
             base, panel=panel, show_correct=show_correct, submission=submission
         )
-        rendered, _ = self._process("render", source, state, server)
+        rendered, _ = self._process("render", source, state, seed)
         assert isinstance(rendered, str)
         unresolved = self.backend.unresolved_elements(rendered)
         if unresolved:
@@ -392,7 +441,6 @@ class QuestionHarness:
         self,
         source: str,
         base: dict[str, Any],
-        server: ServerModule,
         *,
         seed: int,
         show_correct: bool,
@@ -404,7 +452,7 @@ class QuestionHarness:
                 rendered_contexts[panel] = self._render(
                     source,
                     base,
-                    server,
+                    seed,
                     panel=panel,
                     show_correct=show_correct,
                 )
@@ -502,7 +550,7 @@ class QuestionHarness:
             num_valid_submissions=1 if submission is not None else 0,
         )
         try:
-            result, _ = self._process("file", source, state, server)
+            result, _ = self._process("file", source, state, seed)
         except Exception as exc:
             exc.add_note(
                 f"{self.question.directory / 'question.html'}: seed {seed}, "
@@ -637,8 +685,7 @@ class QuestionHarness:
             prepare = self._phase_data("prepare", base)
             prepared_html = self._template(source, prepare)
             try:
-                self.backend.process("prepare", prepared_html, prepare)
-                server.invoke("prepare", prepare)
+                self._process("prepare", source, prepare, seed)
             except Exception as exc:
                 exc.add_note(f"{question_html}: seed {seed}, prepare phase")
                 raise
@@ -654,7 +701,6 @@ class QuestionHarness:
                 rendered_contexts = self._check_references(
                     source,
                     base,
-                    server,
                     seed=seed,
                     show_correct=show_correct,
                 )
@@ -676,11 +722,11 @@ class QuestionHarness:
                 if name not in non_gradable_answer_names(prepared_html, self.config)
             )
             rendered_question = self._render(
-                source, base, server, panel="question", show_correct=show_correct
+                source, base, seed, panel="question", show_correct=show_correct
             )
             rendered_answer = (
                 self._render(
-                    source, base, server, panel="answer", show_correct=show_correct
+                    source, base, seed, panel="answer", show_correct=show_correct
                 )
                 if show_correct
                 else None
@@ -689,7 +735,7 @@ class QuestionHarness:
                 return None
 
             test = self._phase_data("test", base, test_type="correct")
-            self._process("test", source, test, server)
+            self._process("test", source, test, seed)
             _aggregate_score(test, metadata.get("partialCredit", True))
             _assert_test_submission_coverage(test, tested_answer_names)
 
@@ -702,7 +748,7 @@ class QuestionHarness:
                 feedback=test["feedback"],
                 gradable=test["gradable"],
             )
-            self._process("parse", source, parse, server)
+            self._process("parse", source, parse, seed)
             if parse["format_errors"]:
                 parse["gradable"] = False
 
@@ -719,7 +765,7 @@ class QuestionHarness:
                 partial_scores=test["partial_scores"],
                 score=test["score"],
             )
-            self._process("grade", source, grade, server)
+            self._process("grade", source, grade, seed)
             if grade["format_errors"]:
                 grade["gradable"] = False
             _aggregate_score(grade, metadata.get("partialCredit", True))
@@ -746,7 +792,7 @@ class QuestionHarness:
                 rendered_submission = self._render(
                     source,
                     graded_base,
-                    server,
+                    seed,
                     panel="submission",
                     show_correct=show_correct,
                     submission=submission,
