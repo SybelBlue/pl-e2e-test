@@ -243,7 +243,7 @@ def test_manual_question_still_checks_references(tmp_path: Path) -> None:
         cast(pytest.FixtureRequest, FakeRequest(ExpectedErrorAudit(), backend)),
     )
 
-    assert backend.phases == ["prepare", "render", "render", "render"]
+    assert backend.phases == ["prepare", "render", "render"]
 
 
 @pytest.mark.parametrize("method", ["generate", "prepare", "render"])

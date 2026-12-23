@@ -389,18 +389,7 @@ class QuestionHarness:
         seed: int,
         show_correct: bool,
     ) -> None:
-        allowed = {
-            **self.config.allowed_unregistered_elements,
-            **self.question.e2e_config().allowed_unregistered_elements,
-        }
-        panels = (
-            ("question", "answer", "submission")
-            if show_correct
-            else (
-                "question",
-                "submission",
-            )
-        )
+        panels = ("question", "answer") if show_correct else ("question",)
         contexts: dict[str, str] = {}
         for panel in panels:
             try:
@@ -413,7 +402,13 @@ class QuestionHarness:
                 )
             except Exception as exc:
                 raise ReferencePrerequisiteError("render", exc) from exc
+        self._check_rendered_references(contexts, seed)
 
+    def _check_rendered_references(self, contexts: dict[str, str], seed: int) -> None:
+        allowed = {
+            **self.config.allowed_unregistered_elements,
+            **self.question.e2e_config().allowed_unregistered_elements,
+        }
         missing: dict[str, set[str]] = {}
         for context, html in contexts.items():
             for fragment in lxml.html.fragments_fromstring(html):
@@ -602,6 +597,7 @@ class QuestionHarness:
                 show_correct=show_correct,
                 submission=submission,
             )
+            self._check_rendered_references({"submission": rendered_submission}, seed)
 
             prepared_render_html = self._template(source, graded_base)
             filenames = self._dynamic_filenames(prepared_render_html)

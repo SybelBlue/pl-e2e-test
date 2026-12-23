@@ -189,6 +189,7 @@ def _answer_harness(
     (harness.question.directory / "server.py").write_text(
         server_source, encoding="utf-8"
     )
+    backend.elements[selector] = object()
     return QuestionHarness(
         harness.question,
         cast(PrairieLearnBackend, backend),
@@ -201,7 +202,7 @@ def _answer_harness(
     [
         ("run_generate", []),
         ("run_prepare", ["prepare"]),
-        ("run_references", ["prepare", "render", "render", "render"]),
+        ("run_references", ["prepare", "render", "render"]),
         ("run_render", ["prepare", "render", "render"]),
     ],
 )
@@ -215,7 +216,7 @@ def test_phase_checks_stop_before_grading(
     assert backend.phases == expected_phases
 
 
-def test_references_check_uses_seed_and_all_panel_contexts(tmp_path: Path) -> None:
+def test_references_check_uses_seed_and_pre_submission_panels(tmp_path: Path) -> None:
     harness, backend = _harness(tmp_path)
     backend.elements = {"pl-known": object(), "course-widget": object()}
     (harness.question.directory / "question.html").write_text(
@@ -244,12 +245,12 @@ def test_references_check_uses_seed_and_all_panel_contexts(tmp_path: Path) -> No
     assert "<font-face>" not in message
     assert "<x-question> (question)" in message
     assert "<x-answer> (answer)" in message
-    assert "<x-submission> (submission)" in message
-    assert backend.phases == ["prepare", "render", "render", "render"]
+    assert "<x-submission>" not in message
+    assert backend.phases == ["prepare", "render", "render"]
 
     with pytest.raises(HarnessError) as second:
         harness.run_references(1)
-    assert "<pl-variant> (question, answer, submission)" in str(second.value)
+    assert "<pl-variant> (question, answer)" in str(second.value)
 
 
 def test_references_check_merges_course_and_question_exceptions(tmp_path: Path) -> None:
@@ -288,28 +289,53 @@ def test_references_check_omits_answer_panel_when_disabled(tmp_path: Path) -> No
     with pytest.raises(HarnessError) as error:
         harness.run_references(0)
     assert "<x-question>" in str(error.value)
-    assert "<x-submission>" in str(error.value)
+    assert "<x-submission>" not in str(error.value)
     assert "<x-answer>" not in str(error.value)
 
 
-def test_references_renders_submission_without_claiming_a_submission(
+def test_submission_references_wait_for_graded_answers(
     tmp_path: Path,
 ) -> None:
     harness, _ = _harness(tmp_path)
+    (harness.question.directory / "server.py").write_text(
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'answer'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n",
+        encoding="utf-8",
+    )
 
     class SubmissionBackend(RecordingBackend):
         def process(
             self, phase: Phase, html: str, data: dict[str, Any]
         ) -> tuple[str | None, set[str]]:
             if phase == "render" and data["panel"] == "submission":
-                assert data["num_valid_submissions"] == 0
-                assert not data["submitted_answers"]
+                assert data["num_valid_submissions"] == 1
+                assert data["submitted_answers"]["x"] == "answer"
             return super().process(phase, html, data)
 
-    checked = QuestionHarness(
-        harness.question, cast(PrairieLearnBackend, SubmissionBackend())
-    )
+    backend = SubmissionBackend()
+    checked = QuestionHarness(harness.question, cast(PrairieLearnBackend, backend))
     checked.run_references(0)
+    assert backend.phases == ["prepare", "render", "render"]
+    checked.run_grade(0)
+
+
+def test_submission_reference_tags_are_checked_in_grade(tmp_path: Path) -> None:
+    harness, _ = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(
+        "{{#panel}}{{#submitted_answers.x}}<x-submission/>{{/submitted_answers.x}}"
+        "{{/panel}}",
+        encoding="utf-8",
+    )
+    (harness.question.directory / "server.py").write_text(
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'answer'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n",
+        encoding="utf-8",
+    )
+    harness.run_references(0)
+    with pytest.raises(HarnessError, match="<x-submission> \\(submission\\)"):
+        harness.run_grade(0)
 
 
 def test_references_accepts_math_field_emitted_by_symbolic_input(
@@ -353,7 +379,7 @@ def test_references_check_respects_element_owned_children_and_code(
 
     checked.run_references(0)
 
-    assert backend.phases == ["prepare", "render", "render", "render"]
+    assert backend.phases == ["prepare", "render", "render"]
 
     with (harness.question.directory / "question.html").open(
         "a", encoding="utf-8"
@@ -393,6 +419,7 @@ def test_grade_check_reaches_grading_hooks(tmp_path: Path) -> None:
 
 def test_custom_config_applies_to_render_and_grade(tmp_path: Path) -> None:
     harness, backend = _harness(tmp_path)
+    backend.elements.update({"custom-display": object(), "custom-input": object()})
     (harness.question.directory / "question.html").write_text(
         '<custom-display answers-name="display"></custom-display>'
         '<custom-input answers-name="answer"></custom-input>'
