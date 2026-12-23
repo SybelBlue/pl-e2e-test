@@ -835,6 +835,26 @@ def test_skipping_references_also_skips_submission_reference_checks(
     harness.run_grade(0)
 
 
+def test_skipping_references_does_not_warn_for_rendered_dynamic_file(
+    tmp_path: Path,
+) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-figure type="dynamic" file-name="plot.png"/>',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n    return b'plot data'\n",
+    )
+    (harness.question.directory / ".question-e2e.json").write_text(
+        json.dumps({"skip_methods": {"references": "browser only"}}),
+        encoding="utf-8",
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        harness.run_grade(0)
+
+
 def test_submission_file_requires_data_after_grading(tmp_path: Path) -> None:
     harness, _ = _harness(
         tmp_path,

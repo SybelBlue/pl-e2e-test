@@ -772,21 +772,18 @@ class QuestionHarness:
                     seed=seed,
                 )
 
-            rendered_filenames: set[str] = set()
-            if check_references:
-                rendered_filenames.update(
-                    rendered_generated_filenames(rendered_question, base["options"])
-                )
-            if check_references and rendered_answer is not None:
+            rendered_filenames = set(
+                rendered_generated_filenames(rendered_question, base["options"])
+            )
+            if rendered_answer is not None:
                 rendered_filenames.update(
                     rendered_generated_filenames(rendered_answer, base["options"])
                 )
-            if check_references:
-                rendered_filenames.update(
-                    rendered_generated_filenames(
-                        rendered_submission, graded_base["options"]
-                    )
+            rendered_filenames.update(
+                rendered_generated_filenames(
+                    rendered_submission, graded_base["options"]
                 )
+            )
             prepared_render_html = self._template(source, graded_base)
             filenames = (
                 set(self._dynamic_filenames(prepared_render_html)) | rendered_filenames
