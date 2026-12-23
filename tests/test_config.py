@@ -51,6 +51,28 @@ def test_omitted_settings_keep_defaults_and_empty_lists_disable(tmp_path: Path) 
     assert load_config(path) == DEFAULT_CONFIG
 
 
+def test_course_allowed_unregistered_elements_require_exact_tags_and_reasons(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "pyproject.toml"
+    path.write_text(
+        "[tool.pl-e2e-test.allowedUnregisteredElements]\n"
+        '"x-view" = " Browser component "\n',
+        encoding="utf-8",
+    )
+    assert load_config(path).allowed_unregistered_elements == {
+        "x-view": "Browser component"
+    }
+
+    for value in ('"X-view" = "reason"', '"x-*" = "reason"', '"x-view" = " "'):
+        path.write_text(
+            f"[tool.pl-e2e-test.allowedUnregisteredElements]\n{value}\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(TypeError, match="allowedUnregisteredElements"):
+            load_config(path)
+
+
 def test_set_prairielearn_version_preserves_existing_toml(tmp_path: Path) -> None:
     path = tmp_path / "pyproject.toml"
     path.write_text(
@@ -102,6 +124,7 @@ def test_set_prairielearn_version_requires_an_existing_toml(tmp_path: Path) -> N
         '[tool.pl-e2e-test]\nnonGradableSelectors = [" "]',
         "[tool.pl-e2e-test]\nprairielearnVersion = 1",
         '[tool.pl-e2e-test]\nprairielearnVersion = " "',
+        '[tool.pl-e2e-test]\nallowedUnregisteredElements = ["x-view"]',
     ],
 )
 def test_invalid_config_is_a_usage_error(tmp_path: Path, contents: str) -> None:

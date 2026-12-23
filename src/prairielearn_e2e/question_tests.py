@@ -11,7 +11,7 @@ from .backend import PrairieLearnBackend
 from .discovery import LifecycleMethod, QuestionCase
 from .errors import UnsupportedQuestion
 from .expected_errors import ExpectedErrorAudit
-from .harness import QuestionHarness
+from .harness import QuestionHarness, ReferencePrerequisiteError
 from .reporting import MANUAL_OUTCOME_SUBTYPE, OUTCOME_SUBTYPE_ATTR
 
 type LifecycleCheck = Callable[[QuestionHarness, int], object]
@@ -27,8 +27,15 @@ def _run_check(
     if question is None:
         pytest.skip("pass one or more --question-path values to select content")
     assert question is not None
-    if reason := question.e2e_skip_reason(method):
-        pytest.skip(reason)
+    config = question.e2e_config()
+    skip_methods = (
+        ("references", "generate", "prepare", "render")
+        if method == "references"
+        else (method,)
+    )
+    for skip_method in skip_methods:
+        if reason := config.skip_methods.get(skip_method):
+            pytest.skip(reason)
     expected_errors = question.e2e_expected_errors(method)
     audit: ExpectedErrorAudit | None = None
     group = None
@@ -49,16 +56,40 @@ def _run_check(
             ),
             seed,
         )
-    except UnsupportedQuestion as exc:
-        pytest.skip(str(exc))
-    except Exception as exc:
-        matching_rule = next(
-            (rule for rule in expected_errors if rule.matches(exc)), None
+    except Exception as error:
+        exc = error.cause if isinstance(error, ReferencePrerequisiteError) else error
+        if isinstance(exc, UnsupportedQuestion):
+            pytest.skip(str(exc))
+        rules = [(method, rule) for rule in expected_errors]
+        if method == "references" and isinstance(error, ReferencePrerequisiteError):
+            rules = [
+                (error.method, rule)
+                for rule in config.expected_errors.get(error.method, ())
+            ] + rules
+        match = next(
+            ((rule_method, rule) for rule_method, rule in rules if rule.matches(exc)),
+            None,
         )
-        if matching_rule is None:
+        if match is None:
+            if exc is not error:
+                raise exc from error
             raise
-        assert audit is not None and group is not None
-        audit.record_match(group)
+        rule_method, matching_rule = match
+        if audit is None:
+            audit = cast(
+                ExpectedErrorAudit, request.getfixturevalue("expected_error_audit")
+            )
+        matching_group = (
+            group
+            if rule_method == method
+            else audit.require(
+                question=question.qid,
+                method=rule_method,
+                config_path=str(question.e2e_config_path),
+            )
+        )
+        assert matching_group is not None
+        audit.record_match(matching_group)
         exception_type = type(exc)
         qualified_type = f"{exception_type.__module__}.{exception_type.__qualname__}"
         pytest.xfail(
@@ -80,6 +111,14 @@ def test_question_prepare(
     request: pytest.FixtureRequest,
 ) -> None:
     _run_check(question_variant, request, "prepare", QuestionHarness.run_prepare)
+
+
+@pytest.mark.references
+def test_question_references(
+    question_variant: tuple[QuestionCase | None, int],
+    request: pytest.FixtureRequest,
+) -> None:
+    _run_check(question_variant, request, "references", QuestionHarness.run_references)
 
 
 @pytest.mark.render

@@ -7,16 +7,18 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
 
+from .config import parse_allowed_unregistered_elements
 from .errors import HarnessError
 from .metadata import load_json
 
-type LifecycleMethod = Literal["generate", "prepare", "render", "grade"]
+type LifecycleMethod = Literal["generate", "prepare", "references", "render", "grade"]
 
 E2E_CONFIG_FILENAME = ".question-e2e.json"
 LIFECYCLE_METHODS: frozenset[str] = frozenset(
     {
         "generate",
         "prepare",
+        "references",
         "render",
         "grade",
     }
@@ -49,6 +51,7 @@ class E2EConfig:
     skip_methods: dict[str, str]
     regression_seeds: tuple[int, ...]
     expected_errors: dict[str, tuple[ExpectedError, ...]] = field(default_factory=dict)
+    allowed_unregistered_elements: dict[str, str] = field(default_factory=dict)
 
 
 def load_e2e_config(config_path: Path) -> E2EConfig:
@@ -62,6 +65,7 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
         raise HarnessError(f"{config_path}: top-level JSON value must be an object")
 
     if unknown_keys := set(config) - {
+        "allowed_unregistered_elements",
         "expected_errors",
         "regression_seeds",
         "skip_methods",
@@ -184,10 +188,19 @@ def load_e2e_config(config_path: Path) -> E2EConfig:
         validated_regression_seeds.append(seed)
         seen_regression_seeds.add(seed)
 
+    try:
+        allowed_unregistered_elements = parse_allowed_unregistered_elements(
+            config.get("allowed_unregistered_elements", {}),
+            "allowed_unregistered_elements",
+        )
+    except TypeError as exc:
+        raise HarnessError(f"{config_path}: {exc}") from exc
+
     return E2EConfig(
         skip_methods=validated_skip_methods,
         regression_seeds=tuple(validated_regression_seeds),
         expected_errors=validated_expected_errors,
+        allowed_unregistered_elements=allowed_unregistered_elements,
     )
 
 

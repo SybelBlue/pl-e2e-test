@@ -176,6 +176,7 @@ def pytest_configure(config: pytest.Config) -> None:
     for marker, description in (
         ("generate", "question generate-phase lifecycle checks"),
         ("prepare", "question prepare-phase lifecycle checks"),
+        ("references", "question element-reference scope checks"),
         ("render", "question render-phase lifecycle checks"),
         ("grade", "question grading lifecycle checks"),
     ):
@@ -415,10 +416,17 @@ def _item_source_location(
     ):
         return None
     question, seed = question_variant
+    method = _lifecycle_method(item)
     server_path = question.directory / "server.py"
     if not server_path.is_file():
         return SourceLocation(
-            path=_relative_source_path(question.info_path, question.course_root),
+            path=_relative_source_path(
+                question.directory / "question.html"
+                if method == "references"
+                else question.info_path,
+                question.course_root,
+            ),
+            method="references" if method == "references" else None,
             seed=seed,
         )
     path = _relative_source_path(server_path, question.course_root)
@@ -427,7 +435,14 @@ def _item_source_location(
         if traceback_source is not None:
             line, method = traceback_source
             return SourceLocation(path=path, line=line, method=method, seed=seed)
-    method = _lifecycle_method(item)
+    if method == "references":
+        return SourceLocation(
+            path=_relative_source_path(
+                question.directory / "question.html", question.course_root
+            ),
+            method=method,
+            seed=seed,
+        )
     line = _declared_hook_lines(server_path).get(method) if method is not None else None
     return SourceLocation(
         path=path,

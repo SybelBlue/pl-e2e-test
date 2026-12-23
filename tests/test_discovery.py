@@ -97,13 +97,35 @@ def test_question_local_e2e_config_skips_individual_methods(tmp_path: Path) -> N
     question = _question(tmp_path, "example")
     config_path = question / ".question-e2e.json"
     config_path.write_text(
-        '{"skip_methods":{"grade":"Blocked by upstream issue"}}',
+        '{"skip_methods":{"grade":"Blocked by upstream issue",'
+        '"references":"Browser-only widgets"}}',
         encoding="utf-8",
     )
     case = QuestionCase(question, tmp_path)
 
     assert case.e2e_skip_reason("grade") == "Blocked by upstream issue"
+    assert case.e2e_skip_reason("references") == "Browser-only widgets"
     assert case.e2e_skip_reason("render") is None
+
+
+def test_question_local_element_exceptions_are_validated(tmp_path: Path) -> None:
+    config_path = tmp_path / ".question-e2e.json"
+    config_path.write_text(
+        '{"allowed_unregistered_elements":{"x-view":" Browser component "}}',
+        encoding="utf-8",
+    )
+    assert load_e2e_config(config_path).allowed_unregistered_elements == {
+        "x-view": "Browser component"
+    }
+
+    for value in (
+        '{"allowed_unregistered_elements":["x-view"]}',
+        '{"allowed_unregistered_elements":{"X-view":"reason"}}',
+        '{"allowed_unregistered_elements":{"x-view":" "}}',
+    ):
+        config_path.write_text(value, encoding="utf-8")
+        with pytest.raises(HarnessError, match="allowed_unregistered_elements"):
+            load_e2e_config(config_path)
 
 
 def test_question_local_e2e_config_loads_expected_error_alternatives(

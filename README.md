@@ -66,8 +66,8 @@ uv run pl-e2e-test run \
   --seed-count 3
 ```
 
-The installed suite exposes separate `generate`, `prepare`, `render`, and `grade`
-pytest markers. Put pytest selection and execution arguments after `--`:
+The installed suite exposes separate `generate`, `prepare`, `references`, `render`,
+and `grade` pytest markers. Put pytest selection and execution arguments after `--`:
 
 ```sh
 uv run pl-e2e-test -vv run \
@@ -328,6 +328,33 @@ Use `--config path/to/settings.toml` to select another TOML file with the same
 `[tool.pl-e2e-test]` table. This works with `run`, `diff`, `parallel run`, and
 `parallel diff`. Explicit paths are relative to the working directory.
 
+### Element reference scope
+
+The `references` case runs for every selected seed, including manual-grading
+questions. After generate and prepare, it checks element tags in the rendered
+question and answer (when enabled) panels. The `grade` case checks the submission
+panel after grading a real submission.
+PrairieLearn processes
+registered elements first, so their child tags and literal code samples are handled
+by the owning element. Remaining `pl-*` and other hyphenated tags are reported unless
+they have a named exception. Ordinary HTML, standard MathML and SVG tags, comments,
+and script text are ignored. This check does not
+run grading, so a branch that requires a particular submitted answer is checked
+only if one of these contexts produces it.
+
+Allow intentional browser-only custom tags with a reason in the course config:
+
+```toml
+[tool.pl-e2e-test.allowedUnregisteredElements]
+"x-browser-widget" = "Rendered by the course's client-side script"
+```
+
+The same exception can be added for one question in `.question-e2e.json` under
+`allowed_unregistered_elements`. Both maps use exact lowercase tag names; the
+question map adds to the course map and its reason wins for a duplicate name.
+Use `-- -m references` to run just this case or `-- -m "not references"` to
+exclude it for one invocation.
+
 ### Lifecycle JSON boundary
 
 PrairieLearn crosses a JSON boundary after processing the elements in a lifecycle phase
@@ -412,6 +439,9 @@ Store saved concrete seeds, narrow phase skips, and expected upstream errors in
 ```json
 {
   "regression_seeds": [1843927501],
+  "allowed_unregistered_elements": {
+    "x-local-widget": "Rendered by this question's client-side script"
+  },
   "skip_methods": {
     "grade": "Temporarily blocked by an upstream issue"
   },
@@ -427,7 +457,7 @@ Store saved concrete seeds, narrow phase skips, and expected upstream errors in
 ```
 
 Saved regression seeds run before newly generated seeds. Skips require a nonempty
-reason and may name only `generate`, `prepare`, `render`, or `grade`. Manual-grading
+reason and may name only `generate`, `prepare`, `references`, `render`, or `grade`. Manual-grading
 questions automatically classify only the grade check as `MANUAL`; it remains a
 non-failing skip rather than a passed lifecycle check.
 
@@ -438,6 +468,11 @@ exactly one matcher: either `type`, containing a fully qualified exception type,
 A matching exception is reported as `XFAIL`; a different exception fails normally,
 while seeds that do not raise an exception pass normally. A method may not be both
 skipped and expected to fail.
+
+The `references` case also honors `generate`, `prepare`, and `render` skips. When one of those
+phases raises a configured expected error, `references` reports the same `XFAIL` and
+records it under the original method. A reference validation error still fails unless
+it has its own `references` expected-error rule.
 
 Rules under one method are alternatives. At least one rule must match across the selected
 seeds for that question and method, or an otherwise-successful run fails an audit asking

@@ -44,6 +44,7 @@ testpaths = ["tests"]
 markers = [
   "generate: question generate-phase lifecycle checks",
   "prepare: question prepare-phase lifecycle checks",
+  "references: question element-reference scope checks",
   "render: question render-phase lifecycle checks",
   "grade: question grading lifecycle checks",
 ]

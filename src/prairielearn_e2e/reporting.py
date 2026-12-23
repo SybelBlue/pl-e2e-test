@@ -840,7 +840,9 @@ def _print_terminal(
 
 
 _LIFECYCLE_NODEID = re.compile(
-    r"::test_question_(?:generate|prepare|render|grade)\[(?P<variant>.*)\]$"
+    r"::test_question_(?:"
+    + "|".join(sorted(LIFECYCLE_METHODS))
+    + r")\[(?P<variant>.*)\]$"
 )
 
 

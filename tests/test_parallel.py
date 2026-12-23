@@ -412,7 +412,13 @@ def test_real_shards_match_serial_replay(
             {
                 "skip_methods": {
                     phase: "fixture"
-                    for phase in ("generate", "prepare", "render", "grade")
+                    for phase in (
+                        "generate",
+                        "prepare",
+                        "references",
+                        "render",
+                        "grade",
+                    )
                 }
             }
         )
@@ -474,7 +480,7 @@ def test_real_shards_match_serial_replay(
         )
 
     assert cases(tmp_path / "parallel.xml") == cases(tmp_path / "serial.xml")
-    assert len(cases(tmp_path / "parallel.xml")) == 8
+    assert len(cases(tmp_path / "parallel.xml")) == 10
 
 
 def test_real_no_change_diff(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
