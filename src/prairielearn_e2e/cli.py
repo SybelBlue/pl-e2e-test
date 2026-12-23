@@ -185,6 +185,84 @@ def run(
     )
 
 
+@app.command
+def watch(
+    *,
+    question_path: Annotated[tuple[Path, ...], _REPEAT_PATH] = (),
+    watch: Annotated[tuple[str, ...], _REPEAT_PATH] = (),
+    seed_count: int = 10,
+    fuzz_seed: int | None = None,
+    jobs: int = 4,
+    ignore_whitespace: bool = True,
+    exit_on_drift: Annotated[bool, _FLAG] = False,
+    course_root: Path | None = None,
+    config: Path | None = None,
+    prairielearn_path: Path | None = None,
+    prairielearn_version: str | None = None,
+    _ctx: Annotated[CliContext, _CONTEXT],
+) -> int:
+    """Compare fixed question seeds against a live, session-scoped baseline.
+
+    Repeat --watch with repository-relative globs to select triggering files.
+    A shared-file change reruns every selected question.
+    """
+
+    if seed_count < 1 or seed_count > 2**32:
+        raise CliUsageError("--seed-count must be between 1 and 4294967296")
+    if jobs < 1:
+        raise CliUsageError("--jobs must be at least 1")
+    from .runtime import bootstrap_command
+
+    root = (course_root or Path.cwd()).resolve()
+    runtime_arguments = _runtime_arguments(
+        course_root=root,
+        config=config,
+        prairielearn_path=prairielearn_path,
+        prairielearn_version=prairielearn_version,
+    )
+    invocation = [
+        *runtime_arguments,
+        "--seed-count",
+        str(seed_count),
+        "--jobs",
+        str(jobs),
+    ]
+    for path in question_path:
+        invocation.extend(("--question-path", os.fspath(path)))
+    for pattern in watch:
+        invocation.extend(("--watch", pattern))
+    if fuzz_seed is not None:
+        invocation.extend(("--fuzz-seed", str(fuzz_seed)))
+    if not ignore_whitespace:
+        invocation.append("--no-ignore-whitespace")
+    if exit_on_drift:
+        invocation.append("--exit-on-drift")
+    try:
+        status = bootstrap_command(
+            [*_ctx.global_arguments(), "watch", *invocation],
+            arguments=runtime_arguments,
+            course_root=root,
+        )
+        if status is not None:
+            return status
+        from .watch import run_watch
+
+        return run_watch(
+            course_root=root,
+            question_paths=question_path,
+            seed_count=seed_count,
+            fuzz_seed=fuzz_seed,
+            jobs=jobs,
+            watch_patterns=watch,
+            ignore_whitespace=ignore_whitespace,
+            exit_on_drift=exit_on_drift,
+            config=config,
+            context=_ctx,
+        )
+    except (HarnessError, OSError, TypeError, ValueError) as exc:
+        raise CliUsageError(str(exc)) from exc
+
+
 def _diff_arguments(
     *,
     base: str,

@@ -10,6 +10,7 @@ The package installs the reusable `prairielearn_e2e` Python API and a single
 
 - `pl-e2e-test run` runs the installed lifecycle pytest suite.
 - `pl-e2e-test diff` fuzzes questions selected from a Git diff.
+- `pl-e2e-test watch` compares fixed question seeds with a live refactor baseline.
 - `pl-e2e-test parallel run` and `parallel diff` run local shards and merge them.
 - `pl-e2e-test add-seed` records a failing concrete variant seed.
 - `pl-e2e-test reports` merges parallel shard results into terminal and JUnit reports.
@@ -100,6 +101,42 @@ output.
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
 zero. Question metadata with `singleVariant: true` always uses seed zero.
+
+### Refactor watch mode
+
+Run a session-scoped baseline, then rerun the same seeds when course files change:
+
+```sh
+uv run pl-e2e-test watch --seed-count 10
+uv run pl-e2e-test watch \
+  --question-path questions/chapter \
+  --watch 'questions/chapter/**' \
+  --watch 'serverFilesCourse/**' \
+  --jobs 4 --no-ignore-whitespace
+```
+
+Watch mode records generated and prepared `params` and `correct_answers`, plus the
+rendered question and answer panels. It includes saved regression seeds and honors
+`singleVariant`. The randomly chosen master seed is printed and kept fixed for the
+session; supply `--fuzz-seed` to choose it yourself. A successful seed becomes a
+baseline. A seed that initially fails remains visibly unbaselined until it succeeds.
+Later changes to a baseline value are reported by question and seed, with JSON field
+paths and before/after HTML diffs.
+
+By default, watch mode observes the course tree, excluding Git-ignored files,
+`diffignore` matches, and local tool caches. Repeat `--watch` with course-relative
+globs to limit which edits trigger checks. An edit within a question reruns that
+question; a relevant edit outside `questions/` reruns every selected question.
+Whitespace-only formatting between HTML tags is ignored by default. Use
+`--no-ignore-whitespace` to compare rendered HTML exactly. Data string whitespace
+and preformatted HTML content are always compared exactly.
+
+On a terminal, the dashboard shows aggregate progress and a list of shifted or
+failed seeds. Use `d` for the selected diff, `r` to rerun all, `b` to replace the
+baseline after confirmation, and `q` to quit. Redirected output prints one summary
+per batch; `--exit-on-drift` exits with status 1 on the first shifted or failed
+batch. The equivalent module entry point is
+`python -m prairielearn_e2e.watch`.
 
 ### Local parallel runs
 
