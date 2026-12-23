@@ -243,4 +243,87 @@ def test_manual_question_still_checks_references(tmp_path: Path) -> None:
         cast(pytest.FixtureRequest, FakeRequest(ExpectedErrorAudit(), backend)),
     )
 
-    assert backend.phases == ["prepare"]
+    assert backend.phases == ["prepare", "render", "render", "render"]
+
+
+@pytest.mark.parametrize("method", ["generate", "prepare"])
+def test_references_inherits_prerequisite_skips(tmp_path: Path, method: str) -> None:
+    question = _lifecycle_question(tmp_path, "Internal")
+    (question.directory / ".question-e2e.json").write_text(
+        json.dumps({"skip_methods": {method: "known upstream issue"}}),
+        encoding="utf-8",
+    )
+    backend = LifecycleBackend()
+
+    with pytest.raises(pytest.skip.Exception, match="known upstream issue"):
+        run_question_references(
+            (question, 0),
+            cast(
+                pytest.FixtureRequest,
+                FakeRequest(ExpectedErrorAudit(), backend),
+            ),
+        )
+
+    assert backend.phases == []
+
+
+@pytest.mark.parametrize("method", ["generate", "prepare"])
+def test_references_inherits_prerequisite_expected_errors(
+    tmp_path: Path, method: str
+) -> None:
+    question = _lifecycle_question(tmp_path, "Internal")
+    (question.directory / ".question-e2e.json").write_text(
+        json.dumps(
+            {"expected_errors": {method: [_rule(match="known upstream issue")]}}
+        ),
+        encoding="utf-8",
+    )
+    (question.directory / "server.py").write_text(
+        f"def {method}(data):\n    raise ValueError('known upstream issue')\n",
+        encoding="utf-8",
+    )
+    audit = ExpectedErrorAudit()
+
+    with pytest.raises(pytest.xfail.Exception, match="expected upstream error"):
+        run_question_references(
+            (question, 0),
+            cast(
+                pytest.FixtureRequest,
+                FakeRequest(audit, LifecycleBackend()),
+            ),
+        )
+
+    assert audit.missing() == ()
+    assert list(audit.required) == [f"hybrid::{method}"]
+
+
+def test_references_does_not_inherit_error_rules_for_reference_failures(
+    tmp_path: Path,
+) -> None:
+    question = _lifecycle_question(tmp_path, "Internal")
+    (question.directory / ".question-e2e.json").write_text(
+        json.dumps(
+            {
+                "expected_errors": {
+                    "prepare": [
+                        _rule(
+                            exception_type="prairielearn_e2e.errors.HarnessError",
+                            match=None,
+                        )
+                    ]
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fail_references(_harness: object, _seed: int) -> None:
+        raise HarnessError("unregistered element")
+
+    with pytest.raises(HarnessError, match="unregistered element"):
+        _run_check(
+            (question, 0),
+            cast(pytest.FixtureRequest, FakeRequest(ExpectedErrorAudit())),
+            "references",
+            fail_references,
+        )

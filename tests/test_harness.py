@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import pytest
+from prairielearn.internal.traverse import traverse_and_replace
 
 from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase, validate_serializable
@@ -24,6 +25,34 @@ class RecordingBackend:
 
     def unresolved_elements(self, html: str) -> set[str]:
         return set()
+
+
+class OwningElementBackend(RecordingBackend):
+    def __init__(self) -> None:
+        super().__init__()
+        self.elements = {
+            "pl-multiple-choice": object(),
+            "pl-code": object(),
+            "course-widget": object(),
+        }
+
+    def process(
+        self, phase: Phase, html: str, data: dict[str, Any]
+    ) -> tuple[str | None, set[str]]:
+        result = super().process(phase, html, data)
+        if phase != "render":
+            return result
+
+        def replace(element: Any) -> Any:
+            if element.tag == "pl-multiple-choice":
+                return "<fieldset><label>A</label></fieldset>"
+            if element.tag == "pl-code":
+                return "<pre>&lt;my-tag&gt;&lt;/my-tag&gt;</pre>"
+            if element.tag == "course-widget":
+                return "<div>Course widget</div>"
+            return element
+
+        return traverse_and_replace(html, replace), set()
 
 
 class BoundaryBackend(RecordingBackend):
@@ -172,7 +201,7 @@ def _answer_harness(
     [
         ("run_generate", []),
         ("run_prepare", ["prepare"]),
-        ("run_references", ["prepare"]),
+        ("run_references", ["prepare", "render", "render", "render"]),
         ("run_render", ["prepare", "render", "render"]),
     ],
 )
@@ -216,11 +245,11 @@ def test_references_check_uses_seed_and_all_panel_contexts(tmp_path: Path) -> No
     assert "<x-question> (question)" in message
     assert "<x-answer> (answer)" in message
     assert "<x-submission> (submission)" in message
-    assert backend.phases == ["prepare"]
+    assert backend.phases == ["prepare", "render", "render", "render"]
 
     with pytest.raises(HarnessError) as second:
         harness.run_references(1)
-    assert "<pl-variant> (prepare, question, answer, submission)" in str(second.value)
+    assert "<pl-variant> (question, answer, submission)" in str(second.value)
 
 
 def test_references_check_merges_course_and_question_exceptions(tmp_path: Path) -> None:
@@ -261,6 +290,33 @@ def test_references_check_omits_answer_panel_when_disabled(tmp_path: Path) -> No
     assert "<x-question>" in str(error.value)
     assert "<x-submission>" in str(error.value)
     assert "<x-answer>" not in str(error.value)
+
+
+def test_references_check_respects_element_owned_children_and_code(
+    tmp_path: Path,
+) -> None:
+    harness, _ = _harness(tmp_path)
+    backend = OwningElementBackend()
+    (harness.question.directory / "question.html").write_text(
+        '<pl-multiple-choice answers-name="q">'
+        '<pl-answer correct="true">A</pl-answer>'
+        "</pl-multiple-choice>"
+        '<pl-code language="html"><my-tag></my-tag></pl-code>'
+        "<course-widget><course-option>Choice</course-option></course-widget>",
+        encoding="utf-8",
+    )
+    checked = QuestionHarness(harness.question, cast(PrairieLearnBackend, backend))
+
+    checked.run_references(0)
+
+    assert backend.phases == ["prepare", "render", "render", "render"]
+
+    with (harness.question.directory / "question.html").open(
+        "a", encoding="utf-8"
+    ) as stream:
+        stream.write("<pl-unregistered/>")
+    with pytest.raises(HarnessError, match="<pl-unregistered>"):
+        checked.run_references(0)
 
 
 def test_json_boundaries_normalize_data_between_lifecycle_steps(

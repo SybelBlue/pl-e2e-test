@@ -37,6 +37,16 @@ class LifecycleResult:
 
 type LifecycleCheck = Literal["generate", "prepare", "references", "render", "grade"]
 
+
+class ReferencePrerequisiteError(Exception):
+    """A generate or prepare failure encountered by the references case."""
+
+    def __init__(self, method: Literal["generate", "prepare"], cause: Exception):
+        super().__init__(str(cause))
+        self.method = method
+        self.cause = cause
+
+
 # Standard MathML and SVG names are not PrairieLearn element references.
 _STANDARD_HYPHENATED_TAGS = frozenset(
     {
@@ -370,8 +380,8 @@ class QuestionHarness:
     def _check_references(
         self,
         source: str,
-        prepared_html: str,
         base: dict[str, Any],
+        server: ServerModule,
         *,
         seed: int,
         show_correct: bool,
@@ -388,15 +398,16 @@ class QuestionHarness:
                 "submission",
             )
         )
-        contexts = {"prepare": prepared_html}
+        contexts: dict[str, str] = {}
         for panel in panels:
-            state = self._render_data(
+            contexts[panel] = self._render(
+                source,
                 base,
+                server,
                 panel=panel,
                 show_correct=show_correct,
                 submission={} if panel == "submission" else None,
             )
-            contexts[panel] = self._template(source, state)
 
         missing: dict[str, set[str]] = {}
         for context, html in contexts.items():
@@ -414,7 +425,7 @@ class QuestionHarness:
                     ):
                         missing.setdefault(tag, set()).add(context)
         if missing:
-            order = ("prepare", "question", "answer", "submission")
+            order = ("question", "answer", "submission")
             details = ", ".join(
                 f"<{tag}> ({', '.join(panel for panel in order if panel in missing[tag])})"
                 for tag in sorted(missing)
@@ -443,25 +454,28 @@ class QuestionHarness:
         return tuple(sorted(result))
 
     def _run(self, seed: int, through: LifecycleCheck) -> LifecycleResult | None:
-        metadata = validate_question_metadata(
-            self.question.info_path, self.question.course_root
-        )
-        if metadata.get("type") != "v3":
-            raise UnsupportedQuestion(
-                f"{self.question.qid}: only v3 questions are supported"
-            )
-        question_html = self.question.directory / "question.html"
-        if not question_html.is_file():
-            raise HarnessError(f"{question_html}: v3 questions require question.html")
-        source = question_html.read_text(encoding="utf-8")
-        if re.search(r"<\s*markdown(?:\s|>)", source, flags=re.IGNORECASE):
-            raise HarnessError(
-                f"{question_html}: <markdown> needs PrairieLearn's TypeScript preprocessor"
-            )
-
         python_state = random.getstate()
         numpy_state = np.random.get_state()
+        reference_prerequisite: Literal["generate", "prepare"] | None = "generate"
         try:
+            metadata = validate_question_metadata(
+                self.question.info_path, self.question.course_root
+            )
+            if metadata.get("type") != "v3":
+                raise UnsupportedQuestion(
+                    f"{self.question.qid}: only v3 questions are supported"
+                )
+            question_html = self.question.directory / "question.html"
+            if not question_html.is_file():
+                raise HarnessError(
+                    f"{question_html}: v3 questions require question.html"
+                )
+            source = question_html.read_text(encoding="utf-8")
+            if re.search(r"<\s*markdown(?:\s|>)", source, flags=re.IGNORECASE):
+                raise HarnessError(
+                    f"{question_html}: <markdown> needs PrairieLearn's TypeScript preprocessor"
+                )
+
             random.seed(seed)
             np.random.seed(seed)
             server = ServerModule(
@@ -478,6 +492,7 @@ class QuestionHarness:
             if through == "generate":
                 return None
 
+            reference_prerequisite = "prepare"
             prepare = self._phase_data("prepare", base)
             prepared_html = self._template(source, prepare)
             self.backend.process("prepare", prepared_html, prepare)
@@ -488,12 +503,13 @@ class QuestionHarness:
             if through == "prepare":
                 return None
 
+            reference_prerequisite = None
             show_correct = metadata.get("showCorrectAnswer", True)
             if through == "references":
                 self._check_references(
                     source,
-                    prepared_html,
                     base,
+                    server,
                     seed=seed,
                     show_correct=show_correct,
                 )
@@ -601,6 +617,14 @@ class QuestionHarness:
                 answer_html=rendered_answer,
                 submission_html=rendered_submission,
             )
+        except Exception as exc:
+            if (
+                through == "references"
+                and reference_prerequisite is not None
+                and not isinstance(exc, UnsupportedQuestion)
+            ):
+                raise ReferencePrerequisiteError(reference_prerequisite, exc) from exc
+            raise
         finally:
             random.setstate(python_state)
             np.random.set_state(numpy_state)

@@ -331,11 +331,12 @@ Use `--config path/to/settings.toml` to select another TOML file with the same
 ### Element reference scope
 
 The `references` case runs for every selected seed, including manual-grading
-questions. After generate and prepare, it checks element tags in the
-Mustache-expanded prepare HTML and in question, answer (when enabled), and
-submission panel contexts. `pl-*` and other hyphenated tags must be registered
-by the selected PrairieLearn revision or the course. Ordinary HTML, standard
-MathML and SVG tags, comments, and script text are ignored. This check does not
+questions. After generate and prepare, it checks element tags in the rendered
+question, answer (when enabled), and submission panels. PrairieLearn processes
+registered elements first, so their child tags and literal code samples are handled
+by the owning element. Remaining `pl-*` and other hyphenated tags are reported unless
+they have a named exception. Ordinary HTML, standard MathML and SVG tags, comments,
+and script text are ignored. This check does not
 run grading, so a branch that requires a particular submitted answer is checked
 only if one of these contexts produces it.
 
@@ -465,6 +466,11 @@ exactly one matcher: either `type`, containing a fully qualified exception type,
 A matching exception is reported as `XFAIL`; a different exception fails normally,
 while seeds that do not raise an exception pass normally. A method may not be both
 skipped and expected to fail.
+
+The `references` case also honors `generate` and `prepare` skips. When one of those
+phases raises a configured expected error, `references` reports the same `XFAIL` and
+records it under the original method. A reference or render error still fails unless
+it has its own `references` expected-error rule.
 
 Rules under one method are alternatives. At least one rule must match across the selected
 seeds for that question and method, or an otherwise-successful run fails an audit asking
