@@ -115,6 +115,17 @@ with:
 make publish patch DRY_RUN=1
 ```
 
+Read the Docs builds `latest` from `main` and tracks the newest final `vX.Y.Z` tag
+as `stable`. To keep each release's documentation available at `/en/vX.Y.Z/`, add an
+automation rule in the Read the Docs project's **Settings → Automation rules**:
+select **Tag**, use the custom match
+`^v[0-9]+\.[0-9]+\.[0-9]+(?:a[0-9]+|b[0-9]+|rc[0-9]+)?$`, and choose
+**Activate version**. Leave webhook file filters unset so version-only release
+commits also build. The rule applies to new tags; activate any existing tag with docs
+manually in **Versions**. The `v0.3.0` tag predates the docs setup, so the first
+versioned docs build will be for a later release. Confirm the new `/en/vX.Y.Z/` page
+and `/en/stable/` after publishing a final release.
+
 If the release tag exists but trusted publishing needs to be dispatched again, run
 `make publish-pypi`. This validates that the tag matches the current version and is
 reachable from `origin/main`, then dispatches and watches a new workflow run.

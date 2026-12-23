@@ -50,6 +50,7 @@ smoke-dist: build ## Build and smoke-test both distribution formats
 release-check: ## Run every release gate and verify both distributions
 	$(UV) lock --check
 	$(MAKE) test
+	$(MAKE) docs
 	$(MAKE) smoke-dist
 	git diff --check
 

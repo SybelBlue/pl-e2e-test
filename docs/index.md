@@ -7,6 +7,11 @@ repositories.
 **Project status: v0.x.** The command-line interface and Python API may change
 before 1.0. Pin the package version in course projects that need a stable setup.
 
+Read the Docs builds [development documentation](https://pl-e2e-test.readthedocs.io/en/latest/)
+from `main`. Once a release includes these docs, `/en/stable/` tracks the newest final
+release tag. Use the Read the Docs version selector to open the `/en/vX.Y.Z/` docs for
+your installed package. Pre-release tags do not replace `stable`.
+
 ## Start here
 
 - {doc}`getting-started` — install the tool and run your first question tests.
