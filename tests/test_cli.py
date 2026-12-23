@@ -16,7 +16,9 @@ from prairielearn_e2e import (
     regression,
     reporting,
     runner,
+    runtime,
 )
+from prairielearn_e2e import watch as watch_module
 from prairielearn_e2e.ui import make_console
 
 
@@ -31,6 +33,7 @@ def test_bare_invocation_prints_help(
     for command in (
         "run",
         "diff",
+        "watch",
         "parallel",
         "add-seed",
         "reports",
@@ -133,6 +136,52 @@ def test_native_and_pytest_arguments_are_separated_exactly(
             tmp_path,
         )
     ]
+
+
+def test_watch_options_reach_the_module(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[dict[str, object]] = []
+    monkeypatch.setattr(runtime, "bootstrap_command", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        watch_module,
+        "run_watch",
+        lambda **kwargs: calls.append(kwargs) or 7,
+    )
+
+    assert (
+        cli.main(
+            [
+                "watch",
+                "--course-root",
+                str(tmp_path),
+                "--question-path",
+                "questions/example",
+                "--watch",
+                "questions/**/*.py",
+                "--watch",
+                "serverFilesCourse/**",
+                "--seed-count",
+                "5",
+                "--fuzz-seed",
+                "123",
+                "--jobs",
+                "2",
+                "--no-ignore-whitespace",
+                "--exit-on-drift",
+            ]
+        )
+        == 7
+    )
+    assert len(calls) == 1
+    assert calls[0]["course_root"] == tmp_path
+    assert calls[0]["question_paths"] == (Path("questions/example"),)
+    assert calls[0]["watch_patterns"] == ("questions/**/*.py", "serverFilesCourse/**")
+    assert calls[0]["seed_count"] == 5
+    assert calls[0]["fuzz_seed"] == 123
+    assert calls[0]["jobs"] == 2
+    assert calls[0]["ignore_whitespace"] is False
+    assert calls[0]["exit_on_drift"] is True
 
 
 @pytest.mark.parametrize(

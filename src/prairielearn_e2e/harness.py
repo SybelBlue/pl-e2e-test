@@ -41,7 +41,22 @@ class LifecycleResult:
     submission_html: str
 
 
-type LifecycleCheck = Literal["generate", "prepare", "references", "render", "grade"]
+@dataclass(frozen=True, slots=True)
+class RefactorSnapshot:
+    """Values observed during one reproducible pre-submission lifecycle."""
+
+    seed: int
+    generated_params: dict[str, Any]
+    generated_correct_answers: dict[str, Any]
+    prepared_params: dict[str, Any]
+    prepared_correct_answers: dict[str, Any]
+    question_html: str
+    answer_html: str | None
+
+
+type LifecycleCheck = Literal[
+    "generate", "prepare", "references", "render", "grade", "snapshot"
+]
 
 
 class _MustacheObject(dict[str, Any]):
@@ -92,6 +107,15 @@ class ReferencePrerequisiteError(Exception):
     def __init__(
         self, method: Literal["generate", "prepare", "render"], cause: Exception
     ):
+        super().__init__(str(cause))
+        self.method = method
+        self.cause = cause
+
+
+class SnapshotPhaseError(Exception):
+    """Preserve the failing phase for watch-mode expected-error rules."""
+
+    def __init__(self, method: str, cause: Exception) -> None:
         super().__init__(str(cause))
         self.method = method
         self.cause = cause
@@ -642,10 +666,13 @@ class QuestionHarness:
                     result.add(filename)
         return tuple(sorted(result))
 
-    def _run(self, seed: int, through: LifecycleCheck) -> LifecycleResult | None:
+    def _run(
+        self, seed: int, through: LifecycleCheck, *, check_references: bool = True
+    ) -> LifecycleResult | RefactorSnapshot | None:
         python_state = random.getstate()
         numpy_state = np.random.get_state()
         reference_prerequisite: Literal["generate", "prepare"] | None = "generate"
+        snapshot_phase = "generate"
         try:
             metadata = validate_question_metadata(
                 self.question.info_path, self.question.course_root
@@ -675,6 +702,8 @@ class QuestionHarness:
 
             generate = self._phase_data("generate", base)
             server.invoke("generate", generate)
+            generated_params = copy.deepcopy(generate["params"])
+            generated_correct_answers = copy.deepcopy(generate["correct_answers"])
             base.update(
                 params=generate["params"], correct_answers=generate["correct_answers"]
             )
@@ -682,6 +711,7 @@ class QuestionHarness:
                 return None
 
             reference_prerequisite = "prepare"
+            snapshot_phase = "prepare"
             prepare = self._phase_data("prepare", base)
             prepared_html = self._template(source, prepare)
             try:
@@ -692,10 +722,13 @@ class QuestionHarness:
             base.update(
                 params=prepare["params"], correct_answers=prepare["correct_answers"]
             )
+            prepared_params = copy.deepcopy(base["params"])
+            prepared_correct_answers = copy.deepcopy(base["correct_answers"])
             if through == "prepare":
                 return None
 
             reference_prerequisite = None
+            snapshot_phase = "render"
             show_correct = metadata.get("showCorrectAnswer", True)
             if through == "references":
                 rendered_contexts = self._check_references(
@@ -731,6 +764,31 @@ class QuestionHarness:
                 if show_correct
                 else None
             )
+            if through == "snapshot":
+                if check_references:
+                    snapshot_phase = "references"
+                    panels = {"question": rendered_question}
+                    if rendered_answer is not None:
+                        panels["answer"] = rendered_answer
+                    self._check_static_files(panels, base, seed)
+                    self._check_rendered_references(panels, seed)
+                    self._check_dynamic_files(
+                        source,
+                        panels,
+                        base,
+                        server,
+                        seed=seed,
+                        show_correct=show_correct,
+                    )
+                return RefactorSnapshot(
+                    seed=seed,
+                    generated_params=generated_params,
+                    generated_correct_answers=generated_correct_answers,
+                    prepared_params=prepared_params,
+                    prepared_correct_answers=prepared_correct_answers,
+                    question_html=rendered_question,
+                    answer_html=rendered_answer,
+                )
             if through == "render":
                 return None
 
@@ -917,6 +975,8 @@ class QuestionHarness:
                 submission_html=rendered_submission,
             )
         except Exception as exc:
+            if through == "snapshot" and not isinstance(exc, UnsupportedQuestion):
+                raise SnapshotPhaseError(snapshot_phase, exc) from exc
             if (
                 through == "references"
                 and reference_prerequisite is not None
@@ -942,9 +1002,16 @@ class QuestionHarness:
 
     def run_grade(self, seed: int) -> LifecycleResult:
         result = self._run(seed, "grade")
-        assert result is not None
+        assert isinstance(result, LifecycleResult)
         return result
 
     def run_variant(self, seed: int) -> LifecycleResult:
         """Run the complete lifecycle (compatibility alias for ``run_grade``)."""
         return self.run_grade(seed)
+
+    def run_refactor_snapshot(
+        self, seed: int, *, check_references: bool = True
+    ) -> RefactorSnapshot:
+        result = self._run(seed, "snapshot", check_references=check_references)
+        assert isinstance(result, RefactorSnapshot)
+        return result
