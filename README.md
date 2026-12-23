@@ -2,14 +2,22 @@
 
 [![Documentation Status](https://app.readthedocs.org/projects/pl-e2e-test/badge/?version=latest)](https://pl-e2e-test.readthedocs.io/en/latest/)
 
-`pl-e2e-test` fuzzes PrairieLearn v3 questions through their real Python
-generate, prepare, render, parse, grade, test, and file phases. It installs the
-`pl-e2e-test` command and the reusable `pl_e2e_test` Python API.
+`pl-e2e-test` tests PrairieLearn v3 questions against PrairieLearn's Python
+element runtime. It runs the generate, prepare, render, parse, grade, test, and
+file phases across multiple variants to find errors that depend on a particular
+seed. Use the `pl-e2e-test` command in a course repository or call the
+`pl_e2e_test` Python API.
+
+Runs can use reproducible seeds, select questions changed in a Git diff, and
+split work across local processes or CI jobs. Failed checks report the question,
+phase, and seed so you can replay the variant.
 
 Python callers upgrading from earlier releases should change imports from
 `prairielearn_e2e` to `pl_e2e_test`.
 
-**Latest documentation: <https://pl-e2e-test.readthedocs.io/en/latest/>**
+**[Documentation](https://pl-e2e-test.readthedocs.io/en/latest/)** ·
+**[Source code](https://github.com/SybelBlue/pl-e2e-test)** ·
+**[Issue tracker](https://github.com/SybelBlue/pl-e2e-test/issues)**
 
 ## Quick start
 

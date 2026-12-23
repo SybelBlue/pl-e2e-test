@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pl-e2e-test"
-version = "0.3.0"
-description = "Fuzz PrairieLearn question lifecycles against the real Python element runtime"
+version = "0.3.1"
+description = "Test PrairieLearn questions across lifecycle phases and randomized variants"
 readme = "README.md"
 requires-python = ">=3.13"
 license = "MIT"
@@ -35,9 +35,9 @@ docs = [
 
 [project.urls]
 Documentation = "https://pl-e2e-test.readthedocs.io/en/latest/"
-Homepage = "https://github.com/PrairieLearn/pl-e2e-test"
-Issues = "https://github.com/PrairieLearn/pl-e2e-test/issues"
-Repository = "https://github.com/PrairieLearn/pl-e2e-test"
+Homepage = "https://github.com/SybelBlue/pl-e2e-test"
+Issues = "https://github.com/SybelBlue/pl-e2e-test/issues"
+Repository = "https://github.com/SybelBlue/pl-e2e-test"
 
 [project.scripts]
 pl-e2e-test = "pl_e2e_test.cli:main"
