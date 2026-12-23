@@ -25,7 +25,7 @@ from .discovery import (
     discover_questions,
     variant_seeds,
 )
-from .errors import HarnessError
+from .errors import FileReferenceError, HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
 from .reporting import (
     OUTCOME_SUBTYPE_ATTR,
@@ -430,6 +430,9 @@ def _item_source_location(
             seed=seed,
         )
     path = _relative_source_path(server_path, question.course_root)
+    if isinstance(exception, FileReferenceError) and exception.file_hook_defined:
+        line = _declared_hook_lines(server_path).get("file")
+        return SourceLocation(path=path, line=line, method="file", seed=seed)
     if exception is not None:
         traceback_source = _traceback_source(exception, server_path)
         if traceback_source is not None:

@@ -16,7 +16,12 @@ from .backend import PrairieLearnBackend
 from .config import DEFAULT_CONFIG, HarnessConfig
 from .contract import PHASE_FIELDS, Phase
 from .discovery import QuestionCase
-from .errors import HarnessError, UnsupportedQuestion
+from .errors import FileReferenceError, HarnessError, UnsupportedQuestion
+from .file_references import (
+    collect_file_references,
+    is_owned_child_tag,
+    rendered_dynamic_filenames,
+)
 from .html_checks import non_gradable_answer_names, validate_declared_answers
 from .metadata import default_preferences, validate_question_metadata
 from .server import ServerModule
@@ -309,7 +314,7 @@ class QuestionHarness:
         source: str,
         data: dict[str, Any],
         server: ServerModule,
-    ) -> tuple[str | None, set[str]]:
+    ) -> tuple[Any, set[str]]:
         html = self._template(source, data)
         result, processed = self.backend.process(phase, html, data)
         if phase == "render":
@@ -321,6 +326,8 @@ class QuestionHarness:
                 raise HarnessError(
                     "file: server.py attempted to overwrite nonempty element file data"
                 )
+            if self._file_has_content(server_result):
+                result = server_result
         else:
             server.invoke(phase, data)
         return result, processed
@@ -388,7 +395,7 @@ class QuestionHarness:
         *,
         seed: int,
         show_correct: bool,
-    ) -> None:
+    ) -> dict[str, str]:
         panels = ("question", "answer") if show_correct else ("question",)
         contexts: dict[str, str] = {}
         for panel in panels:
@@ -403,6 +410,7 @@ class QuestionHarness:
             except Exception as exc:
                 raise ReferencePrerequisiteError("render", exc) from exc
         self._check_rendered_references(contexts, seed)
+        return contexts
 
     def _check_rendered_references(self, contexts: dict[str, str], seed: int) -> None:
         allowed = {
@@ -422,6 +430,7 @@ class QuestionHarness:
                         and tag not in _STANDARD_HYPHENATED_TAGS
                         and tag not in self.backend.elements
                         and tag not in allowed
+                        and not is_owned_child_tag(element, self.backend.elements)
                     ):
                         missing.setdefault(tag, set()).add(context)
         if missing:
@@ -434,6 +443,161 @@ class QuestionHarness:
                 f"{self.question.directory / 'question.html'}: seed {seed} "
                 f"references unregistered elements: {details}"
             )
+        return contexts
+
+    def _check_static_files(
+        self, contexts: dict[str, str], base: dict[str, Any], seed: int
+    ) -> None:
+        missing: dict[tuple[str, str, str, Path | None], set[str]] = {}
+        for context, html in contexts.items():
+            try:
+                references = collect_file_references(
+                    html, context, self.backend.elements, base["options"]
+                )
+            except ValueError as exc:
+                raise HarnessError(
+                    f"{self.question.directory / 'question.html'}: seed {seed}, "
+                    f"{context}: {exc}"
+                ) from exc
+            for reference in references:
+                if reference.dynamic and reference.filename:
+                    continue
+                if reference.path is not None and reference.path.is_file():
+                    continue
+                key = (
+                    reference.tag,
+                    reference.attribute,
+                    reference.filename,
+                    reference.path,
+                )
+                missing.setdefault(key, set()).add(context)
+        if not missing:
+            return
+        details = []
+        for (tag, attribute, filename, path), panels in sorted(
+            missing.items(), key=lambda item: tuple(str(part) for part in item[0])
+        ):
+            location = f"expected {path}" if path is not None else "filename is empty"
+            seen_in = ", ".join(
+                context
+                for context in ("prepare", "question", "answer", "submission")
+                if context in panels
+            )
+            details.append(f"<{tag}> {attribute}={filename!r} ({seen_in}; {location})")
+        raise HarnessError(
+            f"{self.question.directory / 'question.html'}: seed {seed} "
+            "references missing built-in files: " + "; ".join(details)
+        )
+
+    def _request_file(
+        self,
+        source: str,
+        base: dict[str, Any],
+        server: ServerModule,
+        filename: str,
+        *,
+        seed: int,
+        panels: tuple[str, ...] = (),
+        submission: dict[str, Any] | None = None,
+        required: bool = False,
+    ) -> None:
+        state = self._phase_data(
+            "file",
+            base,
+            **(submission or {}),
+            filename=filename,
+            num_valid_submissions=1 if submission is not None else 0,
+        )
+        try:
+            result, _ = self._process("file", source, state, server)
+        except Exception as exc:
+            exc.add_note(
+                f"{self.question.directory / 'question.html'}: seed {seed}, "
+                f"{', '.join(panels) or 'grade'} panel, generated file {filename!r}"
+            )
+            raise
+        if required and not self._file_has_content(result):
+            raise FileReferenceError(
+                f"{self.question.directory / 'question.html'}: seed {seed}, "
+                f"{', '.join(panels)} panel references generated file {filename!r}, "
+                "but file(data) returned no content for that filename; "
+                "define file(data) in server.py or the owning element and return file data",
+                file_hook_defined=server.has_hook("file"),
+            )
+
+    def _check_dynamic_files(
+        self,
+        source: str,
+        contexts: dict[str, str],
+        base: dict[str, Any],
+        server: ServerModule,
+        *,
+        seed: int,
+        show_correct: bool,
+    ) -> None:
+        requested: dict[str, set[str]] = {}
+        panels = ("question", "answer") if show_correct else ("question",)
+        for panel in panels:
+            references = collect_file_references(
+                contexts[panel], panel, self.backend.elements, base["options"]
+            )
+            candidates = {
+                ref.filename for ref in references if ref.dynamic and ref.filename
+            }
+            if not candidates:
+                continue
+            rendered = self._render(
+                source, base, server, panel=panel, show_correct=show_correct
+            )
+            for filename in candidates & rendered_dynamic_filenames(rendered):
+                requested.setdefault(filename, set()).add(panel)
+        for filename, file_panels in sorted(requested.items()):
+            self._request_file(
+                source,
+                base,
+                server,
+                filename,
+                seed=seed,
+                panels=tuple(sorted(file_panels)),
+                required=True,
+            )
+
+    def _check_submission_dynamic_files(
+        self,
+        source: str,
+        rendered: str,
+        base: dict[str, Any],
+        server: ServerModule,
+        submission: dict[str, Any],
+        *,
+        seed: int,
+        show_correct: bool,
+    ) -> set[str]:
+        state = self._render_data(
+            base, panel="submission", show_correct=show_correct, submission=submission
+        )
+        references = collect_file_references(
+            self._template(source, state),
+            "submission",
+            self.backend.elements,
+            base["options"],
+        )
+        candidates = {
+            ref.filename for ref in references if ref.dynamic and ref.filename
+        }
+        filenames = candidates & rendered_dynamic_filenames(rendered)
+        for filename in sorted(filenames):
+            self._request_file(
+                source,
+                base,
+                server,
+                filename,
+                seed=seed,
+                panels=("submission",),
+                submission=submission,
+                required=True,
+            )
+        return filenames
 
     @staticmethod
     def _dynamic_filenames(html: str) -> tuple[str, ...]:
@@ -506,8 +670,17 @@ class QuestionHarness:
             reference_prerequisite = None
             show_correct = metadata.get("showCorrectAnswer", True)
             if through == "references":
-                self._check_references(
+                contexts = self._check_references(
                     source,
+                    base,
+                    server,
+                    seed=seed,
+                    show_correct=show_correct,
+                )
+                self._check_static_files(contexts, base, seed)
+                self._check_dynamic_files(
+                    source,
+                    contexts,
                     base,
                     server,
                     seed=seed,
@@ -599,13 +772,28 @@ class QuestionHarness:
             )
             self._check_rendered_references({"submission": rendered_submission}, seed)
 
+            checked_submission_files = self._check_submission_dynamic_files(
+                source,
+                rendered_submission,
+                graded_base,
+                server,
+                submission,
+                seed=seed,
+                show_correct=show_correct,
+            )
+
             prepared_render_html = self._template(source, graded_base)
             filenames = self._dynamic_filenames(prepared_render_html)
             for filename in filenames or ("__prairielearn_e2e_sentinel__",):
-                file_data = self._phase_data(
-                    "file", graded_base, **submission, filename=filename
-                )
-                self._process("file", source, file_data, server)
+                if filename not in checked_submission_files:
+                    self._request_file(
+                        source,
+                        graded_base,
+                        server,
+                        filename,
+                        seed=seed,
+                        submission=submission,
+                    )
 
             return LifecycleResult(
                 seed=seed,

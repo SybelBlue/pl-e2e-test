@@ -342,6 +342,23 @@ and script text are ignored. This check does not
 run grading, so a branch that requires a particular submitted answer is checked
 only if one of these contexts produces it.
 
+The same case checks that built-in PrairieLearn elements can find their named
+static files. This covers figures, downloads, templates, code and graph sources,
+editor starter files, Excalidraw sources, XSS-safe sources, and PrairieDraw
+scripts. It uses each element's directory setting and the current seed's
+expanded filename. Filenames that designate student submissions or output files
+are not treated as source files. Course-defined elements retain their own file
+handling.
+
+For dynamic `pl-figure` and `pl-file-download` elements visible in the question
+or answer panel, `references` requests the generated file with that seed's
+variant data and requires nonempty content. The `grade` case does the same for
+files visible in its tested submission panel, using the graded submission data.
+`file(data)` may return text, bytes, or a file-like object. A filename without a
+handler, or one for which the handler returns no data, fails with the seed,
+panel, and filename. Image format validation and plain HTML file URLs are not
+part of this check.
+
 Allow intentional browser-only custom tags with a reason in the course config:
 
 ```toml
