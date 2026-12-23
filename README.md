@@ -342,13 +342,15 @@ and script text are ignored. This check does not
 run grading, so a branch that requires a particular submitted answer is checked
 only if one of these contexts produces it.
 
-The same case checks that built-in PrairieLearn elements can find their named
-static files. This covers figures, downloads, templates, code and graph sources,
-editor starter files, Excalidraw sources, XSS-safe sources, and PrairieDraw
-scripts. It uses each element's directory setting and the current seed's
-expanded filename. Filenames that designate student submissions or output files
-are not treated as source files. Course-defined elements retain their own file
-handling.
+The same case checks that built-in PrairieLearn elements visible in the question
+or answer panel can find their named static files. This covers figures,
+downloads, templates, code and graph sources, editor starter files, Excalidraw
+sources, XSS-safe sources, and PrairieDraw scripts. PrairieLearn also validates
+static figures and downloads during prepare. The check uses each element's
+directory setting and the current seed's expanded filename. The `grade` case
+checks files visible in its tested submission panel after submission data is
+available. Filenames that designate student submissions or output files are not
+treated as source files. Course-defined elements retain their own file handling.
 
 For dynamic `pl-figure` and `pl-file-download` elements visible in the question
 or answer panel, `references` requests the generated file with that seed's
@@ -357,7 +359,9 @@ files visible in its tested submission panel, using the graded submission data.
 `file(data)` may return text, bytes, or a file-like object. A filename without a
 handler, or one for which the handler returns no data, fails with the seed,
 panel, and filename. Image format validation and plain HTML file URLs are not
-part of this check.
+part of this check. During grading, file data produced for a name absent from
+the rendered panels produces a warning instead of failing the case. An
+unsuccessful probe of an unreferenced name also warns.
 
 Allow intentional browser-only custom tags with a reason in the course config:
 

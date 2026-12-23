@@ -4,6 +4,7 @@ import copy
 import io
 import random
 import re
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -11,6 +12,7 @@ from typing import Any, Literal
 import chevron
 import lxml.html
 import numpy as np
+import prairielearn as pl
 
 from .backend import PrairieLearnBackend
 from .config import DEFAULT_CONFIG, HarnessConfig
@@ -398,9 +400,14 @@ class QuestionHarness:
     ) -> dict[str, str]:
         panels = ("question", "answer") if show_correct else ("question",)
         contexts: dict[str, str] = {}
+        rendered_contexts: dict[str, str] = {}
         for panel in panels:
+            contexts[panel] = self._template(
+                source,
+                self._render_data(base, panel=panel, show_correct=show_correct),
+            )
             try:
-                contexts[panel] = self._render(
+                rendered_contexts[panel] = self._render(
                     source,
                     base,
                     server,
@@ -409,7 +416,7 @@ class QuestionHarness:
                 )
             except Exception as exc:
                 raise ReferencePrerequisiteError("render", exc) from exc
-        self._check_rendered_references(contexts, seed)
+        self._check_rendered_references(rendered_contexts, seed)
         return contexts
 
     def _check_rendered_references(self, contexts: dict[str, str], seed: int) -> None:
@@ -443,8 +450,6 @@ class QuestionHarness:
                 f"{self.question.directory / 'question.html'}: seed {seed} "
                 f"references unregistered elements: {details}"
             )
-        return contexts
-
     def _check_static_files(
         self, contexts: dict[str, str], base: dict[str, Any], seed: int
     ) -> None:
@@ -500,7 +505,7 @@ class QuestionHarness:
         panels: tuple[str, ...] = (),
         submission: dict[str, Any] | None = None,
         required: bool = False,
-    ) -> None:
+    ) -> bool:
         state = self._phase_data(
             "file",
             base,
@@ -524,6 +529,7 @@ class QuestionHarness:
                 "define file(data) in server.py or the owning element and return file data",
                 file_hook_defined=server.has_hook("file"),
             )
+        return self._file_has_content(result)
 
     def _check_dynamic_files(
         self,
@@ -606,8 +612,8 @@ class QuestionHarness:
         for fragment in fragments:
             if isinstance(fragment, str):
                 continue
-            for element in fragment.xpath('//*[@type="dynamic"][@file-name]'):
-                filename = element.get("file-name")
+            for element in fragment.xpath('//*[@type="dynamic"]'):
+                filename = pl.get_string_attrib(element, "file-name", None)
                 if filename:
                     result.add(filename)
             for element in fragment.xpath("//*[@src] | //*[@href]"):
@@ -677,7 +683,15 @@ class QuestionHarness:
                     seed=seed,
                     show_correct=show_correct,
                 )
-                self._check_static_files(contexts, base, seed)
+                self._check_static_files(
+                    {
+                        panel: contexts[panel]
+                        for panel in ("question", "answer")
+                        if panel in contexts
+                    },
+                    base,
+                    seed,
+                )
                 self._check_dynamic_files(
                     source,
                     contexts,
@@ -762,6 +776,18 @@ class QuestionHarness:
                     "feedback",
                 )
             }
+            submission_context = self._template(
+                source,
+                self._render_data(
+                    graded_base,
+                    panel="submission",
+                    show_correct=show_correct,
+                    submission=submission,
+                ),
+            )
+            self._check_static_files(
+                {"submission": submission_context}, graded_base, seed
+            )
             rendered_submission = self._render(
                 source,
                 graded_base,
@@ -782,10 +808,15 @@ class QuestionHarness:
                 show_correct=show_correct,
             )
 
+            rendered_filenames = rendered_dynamic_filenames(
+                rendered_question + (rendered_answer or "") + rendered_submission
+            )
             prepared_render_html = self._template(source, graded_base)
             filenames = self._dynamic_filenames(prepared_render_html)
-            for filename in filenames or ("__prairielearn_e2e_sentinel__",):
-                if filename not in checked_submission_files:
+            for filename in filenames:
+                if filename in checked_submission_files:
+                    continue
+                if filename in rendered_filenames:
                     self._request_file(
                         source,
                         graded_base,
@@ -793,6 +824,56 @@ class QuestionHarness:
                         filename,
                         seed=seed,
                         submission=submission,
+                    )
+                    continue
+                try:
+                    generated = self._request_file(
+                        source,
+                        graded_base,
+                        server,
+                        filename,
+                        seed=seed,
+                        submission=submission,
+                    )
+                except Exception as exc:  # noqa: BLE001 - an unreferenced probe must not fail grading
+                    warnings.warn(
+                        f"{question_html}: seed {seed}, unreferenced generated file "
+                        f"{filename!r} could not be checked: {exc}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
+                if generated:
+                    warnings.warn(
+                        f"{question_html}: seed {seed}, generated file "
+                        f"{filename!r} is not referenced by a rendered panel",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+            if not filenames and not checked_submission_files:
+                try:
+                    generated = self._request_file(
+                        source,
+                        graded_base,
+                        server,
+                        "__prairielearn_e2e_sentinel__",
+                        seed=seed,
+                        submission=submission,
+                    )
+                except Exception as exc:  # noqa: BLE001 - the probe has no referenced filename
+                    warnings.warn(
+                        f"{question_html}: seed {seed}, unreferenced file(data) "
+                        f"probe failed: {exc}",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    generated = False
+                if generated:
+                    warnings.warn(
+                        f"{question_html}: seed {seed}, file(data) returned content "
+                        "although no generated file is referenced by a rendered panel",
+                        UserWarning,
+                        stacklevel=2,
                     )
 
             return LifecycleResult(

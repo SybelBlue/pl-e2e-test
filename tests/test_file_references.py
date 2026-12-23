@@ -109,16 +109,89 @@ def test_rendered_dynamic_urls_decode_names_and_ignore_static_urls() -> None:
         '<img src="/generatedFilesQuestion/space%20name.png?x=1">'
         '<a href="/generatedFilesQuestion/submission/2/chart.svg"></a>'
         '<a href="/clientFilesQuestion/other.png"></a>'
+        '<a href="http://[your-server]/x"></a>'
+        '<a href="//[a"></a>'
+        '<a href="http://[your-server]/generatedFilesQuestion/bad.png"></a>'
     )
     assert rendered_dynamic_filenames(html) == {"space name.png", "chart.svg"}
+
+
+def test_legacy_attribute_aliases_use_hyphenated_precedence(tmp_path: Path) -> None:
+    question = tmp_path / "question"
+    options = {
+        "question_path": str(question),
+        "client_files_question_path": str(question / "clientFilesQuestion"),
+    }
+    elements = {
+        "pl_figure": _core("pl-figure"),
+        "pl-code": _core("pl-code"),
+        "pl-template": _core("pl-template"),
+        "pl-prairiedraw-figure": _core("pl-prairiedraw-figure"),
+    }
+    references = collect_file_references(
+        '<pl_figure file_name="diagram.png"/>'
+        '<pl-code source_file_name="missing.py"/>'
+        '<pl-template file_name="legacy.mustache" directory="question"/>'
+        '<pl-prairiedraw-figure script_name="drawing.js"/>'
+        '<pl-code source-file-name="preferred.py" source_file_name="ignored.py"/>',
+        "question",
+        elements,
+        options,
+    )
+    assert [(ref.attribute, ref.filename) for ref in references] == [
+        ("file-name", "diagram.png"),
+        ("source-file-name", "missing.py"),
+        ("file-name", "legacy.mustache"),
+        ("script-name", "drawing.js"),
+        ("source-file-name", "preferred.py"),
+    ]
+
+
+def test_file_references_obey_panel_visibility(tmp_path: Path) -> None:
+    elements = {
+        name: _core(name)
+        for name in (
+            "pl-code",
+            "pl-question-panel",
+            "pl-answer-panel",
+            "pl-submission-panel",
+            "pl-hide-in-panel",
+        )
+    }
+    html = (
+        '<pl-question-panel><pl-code source-file-name="question.py"/>'
+        "</pl-question-panel>"
+        '<pl-answer-panel><pl-code source-file-name="answer.py"/></pl-answer-panel>'
+        '<pl-submission-panel><pl-code source-file-name="submission.py"/>'
+        "</pl-submission-panel>"
+        '<pl-hide-in-panel question="true"><pl-code source-file-name="hidden.py"/>'
+        "</pl-hide-in-panel>"
+    )
+    options = {"question_path": str(tmp_path)}
+    assert [
+        ref.filename
+        for ref in collect_file_references(html, "question", elements, options)
+    ] == ["question.py"]
+    assert [
+        ref.filename
+        for ref in collect_file_references(html, "answer", elements, options)
+    ] == ["answer.py", "hidden.py"]
+    assert [
+        ref.filename
+        for ref in collect_file_references(html, "submission", elements, options)
+    ] == ["submission.py", "hidden.py"]
 
 
 class FileBackend:
     def __init__(self, *, element_file: str = "") -> None:
         self.elements = {
             "pl-figure": _core("pl-figure"),
+            "pl_figure": _core("pl-figure"),
             "pl-file-download": _core("pl-file-download"),
+            "pl-code": _core("pl-code"),
+            "pl-answer-panel": _core("pl-answer-panel"),
             "pl-submission-panel": _core("pl-submission-panel"),
+            "pl-hide-in-panel": _core("pl-hide-in-panel"),
         }
         self.phases: list[Phase] = []
         self.element_file = element_file
@@ -136,19 +209,25 @@ class FileBackend:
             if isinstance(root, str):
                 continue
             for node in root.iter():
-                if node.tag not in {"pl-figure", "pl-file-download"}:
+                if node.tag not in {"pl-figure", "pl_figure", "pl-file-download"}:
                     continue
                 parent = node.getparent()
-                if (
-                    parent is not None
-                    and parent.tag == "pl-submission-panel"
-                    and data["panel"] != "submission"
-                ):
+                hidden = False
+                while parent is not None:
+                    if parent.tag in {"pl-answer-panel", "pl-submission-panel"}:
+                        hidden = parent.tag != f"pl-{data['panel']}-panel"
+                    if parent.tag == "pl-hide-in-panel":
+                        hidden = parent.get(data["panel"]) == "true"
+                    if hidden:
+                        break
+                    parent = parent.getparent()
+                if hidden:
                     continue
-                url = f"/generatedFilesQuestion/{quote(node.get('file-name'))}"
+                filename = node.get("file-name") or node.get("file_name") or ""
+                url = f"/generatedFilesQuestion/{quote(filename)}"
                 rendered.append(
                     f'<img src="{url}">'
-                    if node.tag == "pl-figure"
+                    if node.tag in {"pl-figure", "pl_figure"}
                     else f'<a href="{url}">Download</a>'
                 )
         return "".join(rendered), set()
@@ -203,7 +282,73 @@ def test_static_files_are_checked_per_seed(tmp_path: Path) -> None:
     assert str(harness.question.directory / "clientFilesQuestion/image-1.png") in str(
         error.value
     )
-    assert backend.phases == ["prepare", "prepare"]
+    assert backend.phases.count("prepare") == 2
+    assert "file" not in backend.phases
+
+
+def test_prepare_hook_can_set_render_time_filenames(tmp_path: Path) -> None:
+    harness, backend = _harness(
+        tmp_path,
+        '<pl-code source-file-name="{{params.source}}"/>'
+        '<pl-figure type="dynamic" file-name="{{params.plot}}"/>',
+        "def prepare(data):\n"
+        "    data['params']['source'] = 'source.py'\n"
+        "    data['params']['plot'] = 'plot.png'\n"
+        "def file(data):\n"
+        "    return b'plot data'\n",
+    )
+    (harness.question.directory / "source.py").write_text("print(1)", encoding="utf-8")
+
+    harness.run_references(3)
+    assert backend.phases.count("file") == 1
+
+
+def test_hidden_and_submission_only_files_do_not_fail_references(
+    tmp_path: Path,
+) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-answer-panel><pl-code source-file-name="missing.py"/>'
+        "</pl-answer-panel>"
+        '<pl-submission-panel><pl-figure type="dynamic" '
+        'file-name="{{submitted_answers.plot}}"/></pl-submission-panel>'
+        '<pl-hide-in-panel question="true" answer="true">'
+        '<pl-code source-file-name="also-missing.py"/></pl-hide-in-panel>',
+        "",
+    )
+    harness.question.info_path.write_text(
+        '{"type":"v3","showCorrectAnswer":false}', encoding="utf-8"
+    )
+    harness.run_references(0)
+
+
+def test_legacy_file_attributes_are_checked_in_harness(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl_figure file_name="diagram.png"/><pl-code source_file_name="missing.py"/>',
+        "",
+    )
+    image = harness.question.directory / "clientFilesQuestion/diagram.png"
+    image.parent.mkdir()
+    image.write_bytes(b"image")
+    with pytest.raises(HarnessError, match="missing.py") as error:
+        harness.run_references(0)
+    assert "diagram.png" not in str(error.value)
+
+
+def test_legacy_dynamic_figure_filename_is_requested(tmp_path: Path) -> None:
+    harness, backend = _harness(
+        tmp_path,
+        '<pl_figure type="dynamic" file_name="legacy.png"/>',
+        "def file(data):\n"
+        "    if data['filename'] == 'legacy.png':\n"
+        "        return b'image data'\n",
+    )
+    harness.run_references(0)
+    assert backend.phases.count("file") == 1
+    assert QuestionHarness._dynamic_filenames(
+        '<pl_figure type="dynamic" file_name="legacy.png"/>'
+    ) == ("legacy.png",)
 
 
 def test_dynamic_figure_requires_data_for_each_seed(tmp_path: Path) -> None:
@@ -292,6 +437,115 @@ def test_submission_file_uses_graded_submission_data(tmp_path: Path) -> None:
     assert "file" not in backend.phases
     harness.run_grade(0)
     assert backend.phases.count("file") == 1
+
+
+def test_submission_named_file_waits_for_graded_answers(tmp_path: Path) -> None:
+    harness, backend = _harness(
+        tmp_path,
+        '<pl-submission-panel><pl-figure type="dynamic" '
+        'file-name="{{submitted_answers.plot}}"/></pl-submission-panel>',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['plot'] = 'graded.png'\n"
+        "    data['partial_scores']['plot'] = {'score': 1}\n"
+        "def file(data):\n"
+        "    if data['filename'] == 'graded.png':\n"
+        "        return b'plot data'\n",
+    )
+    harness.run_references(5)
+    assert "file" not in backend.phases
+    harness.run_grade(5)
+    assert backend.phases.count("file") == 1
+
+
+def test_submission_source_file_is_checked_with_graded_answers(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        "<pl-submission-panel><pl-code "
+        'source-file-name="{{submitted_answers.source}}"/></pl-submission-panel>',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['source'] = 'graded.py'\n"
+        "    data['partial_scores']['source'] = {'score': 1}\n",
+    )
+    harness.run_references(2)
+    with pytest.raises(HarnessError, match="graded.py"):
+        harness.run_grade(2)
+    (harness.question.directory / "graded.py").write_text("print(1)", encoding="utf-8")
+    harness.run_grade(2)
+
+
+def test_unreferenced_generated_file_warns_in_grade(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-answer-panel><pl-figure type="dynamic" file-name="unused.png"/>'
+        "</pl-answer-panel>",
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n"
+        "    if data['filename'] == 'unused.png':\n"
+        "        return b'unused image'\n",
+    )
+    harness.question.info_path.write_text(
+        '{"type":"v3","showCorrectAnswer":false}', encoding="utf-8"
+    )
+    harness.run_references(0)
+    with pytest.warns(UserWarning, match="unused.png.*not referenced"):
+        harness.run_grade(0)
+
+
+def test_file_hook_output_without_any_reference_warns(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        "<p>Question</p>",
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n"
+        "    return b'unused data'\n",
+    )
+    with pytest.warns(UserWarning, match="no generated file is referenced"):
+        harness.run_grade(0)
+
+
+def test_unreferenced_file_hook_failure_warns(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-answer-panel><pl-figure type="dynamic" file-name="unused.png"/>'
+        "</pl-answer-panel>",
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n"
+        "    raise RuntimeError('unused file failed')\n",
+    )
+    harness.question.info_path.write_text(
+        '{"type":"v3","showCorrectAnswer":false}', encoding="utf-8"
+    )
+    with pytest.warns(UserWarning, match="unused.png.*unused file failed"):
+        harness.run_grade(0)
+
+
+def test_malformed_link_does_not_fail_grade_without_dynamic_files(
+    tmp_path: Path,
+) -> None:
+    class MalformedLinkBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            result, processed = super().process(phase, html, data)
+            if phase == "render":
+                return (result or "") + '<a href="http://[your-server]/x">', processed
+            return result, processed
+
+    harness, _ = _harness(
+        tmp_path,
+        "<p>Question</p>",
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n",
+        MalformedLinkBackend(),
+    )
+    harness.run_grade(0)
 
 
 def test_submission_file_requires_data_after_grading(tmp_path: Path) -> None:

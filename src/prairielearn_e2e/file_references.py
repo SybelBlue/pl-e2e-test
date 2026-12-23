@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 import lxml.html
+import prairielearn as pl
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +133,31 @@ def is_owned_child_tag(node: Any, elements: Mapping[str, Any]) -> bool:
     return False
 
 
+def is_visible_in_panel(node: Any, panel: str, elements: Mapping[str, Any]) -> bool:
+    """Apply the built-in panel wrappers to a file-bearing descendant."""
+
+    ancestor = node.getparent()
+    while ancestor is not None:
+        if isinstance(ancestor.tag, str):
+            owner = _core_name(ancestor.tag, elements)
+            if (
+                owner
+                in {
+                    "pl-question-panel",
+                    "pl-answer-panel",
+                    "pl-submission-panel",
+                }
+                and owner != f"pl-{panel}-panel"
+            ):
+                return False
+            if owner == "pl-hide-in-panel" and pl.get_boolean_attrib(
+                ancestor, panel, False
+            ):
+                return False
+        ancestor = ancestor.getparent()
+    return True
+
+
 def _nodes(html: str) -> list[Any]:
     return [
         node
@@ -184,6 +210,10 @@ def collect_file_references(
 
     references: list[FileReference] = []
     for node in _nodes(html):
+        if context in {"question", "answer", "submission"} and not is_visible_in_panel(
+            node, context, elements
+        ):
+            continue
         tag = node.tag
         name = _core_name(tag, elements)
         if name is None and tag == "pl-variable":
@@ -192,25 +222,25 @@ def collect_file_references(
                 name = "pl-template"
         if name in _DYNAMIC_SUPPORTED_ELEMENTS:
             attribute = "file-name"
-            filename = node.get(attribute, "")
-            if node.get("type", "static").lower() == "dynamic":
+            filename = pl.get_string_attrib(node, attribute, "") or ""
+            if pl.get_string_attrib(node, "type", "static").lower() == "dynamic":
                 references.append(
                     FileReference(tag, attribute, filename, context, dynamic=True)
                 )
                 continue
         elif name in _SOURCE_ELEMENTS:
             attribute = "source-file-name"
-            if attribute not in node.attrib:
+            if not pl.has_attrib(node, attribute):
                 continue
-            filename = node.get(attribute, "")
+            filename = pl.get_string_attrib(node, attribute, "") or ""
         elif name == "pl-template":
             attribute = "file-name"
-            if tag == "pl-variable" and attribute not in node.attrib:
+            if tag == "pl-variable" and not pl.has_attrib(node, attribute):
                 continue
-            filename = node.get(attribute, "")
+            filename = pl.get_string_attrib(node, attribute, "") or ""
         elif name == "pl-prairiedraw-figure":
             attribute = "script-name"
-            filename = node.get(attribute, "")
+            filename = pl.get_string_attrib(node, attribute, "") or ""
         else:
             continue
         references.append(
@@ -231,8 +261,13 @@ def rendered_dynamic_filenames(html: str) -> set[str]:
     filenames: set[str] = set()
     for node in _nodes(html):
         for value in node.attrib.values():
-            path = urlsplit(value).path
             marker = "/generatedFilesQuestion/"
+            if marker not in value:
+                continue
+            try:
+                path = urlsplit(value).path
+            except ValueError:
+                continue
             if marker not in path:
                 continue
             filename = path.split(marker, 1)[1]
