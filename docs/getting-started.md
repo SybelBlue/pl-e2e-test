@@ -51,6 +51,11 @@ output; pytest presentation options are not supported after `--`. Results includ
 source location and seed, for example
 `FAILED questions/chapter/example/server.py:42 — grade [seed=12345]`.
 
+The course does not need to include `.prairielearn/schemas/infoQuestion.json` to start
+testing. When absent, the harness caches and uses the question schema from its selected
+PrairieLearn revision. The first retrieval may need network access; an existing course
+schema takes precedence.
+
 ## Replay a variant
 
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same

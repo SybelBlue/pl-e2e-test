@@ -1,17 +1,25 @@
 # PrairieLearn runtime
 
-The course must provide `.prairielearn/schemas/infoQuestion.json`. The harness checks
-question metadata against that schema and resolves the configured PrairieLearn version
-before each run. The default, `latest`, resolves the Git source's remote `HEAD`; a full
+The harness validates question metadata against the course's
+`.prairielearn/schemas/infoQuestion.json` when present. If it is missing, the harness
+uses `infoQuestion.json` from the selected PrairieLearn revision and caches that one
+file by revision. The first fallback use may need network access to retrieve the schema
+blob; later runs use the cached file. An existing but invalid course schema is reported
+as an error rather than silently replaced.
+
+The harness resolves the configured PrairieLearn version before each run. The default,
+`latest`, resolves the Git source's remote `HEAD`; a full
 commit, branch, or unambiguous tag can be selected instead. Moving selectors require
 network access and never silently fall back to stale cache state.
 
 The selected revision's Python package and core elements are always used together. The
 harness keeps a blob-filtered bare repository in the platform-standard user cache and
-hydrates only `apps/prairielearn/python` and `apps/prairielearn/elements`. It launches
+hydrates `apps/prairielearn/python` and `apps/prairielearn/elements`. The schema is
+retrieved separately only when the course does not provide one. The harness launches
 the selected Python package through a frozen uv overlay, without changing the course's
 `pyproject.toml`, `uv.lock`, or virtual environment. A previously hydrated exact commit
-can be reused offline when its uv dependencies are also cached.
+can be reused offline when its uv dependencies and any needed fallback schema are also
+cached.
 
 To use an existing PrairieLearn worktree or bare repository instead, pass
 `--prairielearn-path /path/to/PrairieLearn`. The repository must already contain the

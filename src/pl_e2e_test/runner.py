@@ -7,9 +7,39 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+from ._options import scan_options
 from .errors import HarnessError
-from .runtime import bootstrap_command
+from .repository import PrairieLearnRepository, PrairieLearnSource
+from .runtime import active_runtime, bootstrap_command
 from .ui import CliContext
+
+
+def _ensure_question_schema(arguments: Sequence[str], course_root: Path) -> None:
+    if not any(
+        argument == "--question-path" or argument.startswith("--question-path=")
+        for argument in arguments
+    ):
+        return
+    selected_root = scan_options(arguments, {"--course-root"}).get("--course-root")
+    root = Path(selected_root).resolve() if selected_root is not None else course_root
+    course_schema = root / ".prairielearn" / "schemas" / "infoQuestion.json"
+    if course_schema.is_file():
+        return
+    runtime = active_runtime()
+    if runtime is None or runtime.question_schema_path.is_file():
+        return
+    repository = PrairieLearnRepository(
+        PrairieLearnSource(runtime.identity.url, runtime.identity.commit)
+    )
+    try:
+        repository.materialize_question_schema(clone_path=runtime.source_path)
+    except HarnessError as exc:
+        raise HarnessError(
+            f"Question metadata schema is missing at {course_schema}, and the "
+            f"selected PrairieLearn revision {runtime.identity.commit} could not "
+            f"provide it: {exc}. Add the schema to the course or restore access "
+            "to the selected revision."
+        ) from exc
 
 
 def run_tests(
@@ -53,6 +83,11 @@ def run_tests(
             return 4
         if status is not None:
             return status
+        try:
+            _ensure_question_schema(command, root)
+        except (HarnessError, OSError) as exc:
+            ui.error(str(exc))
+            return 4
 
     import pytest
 

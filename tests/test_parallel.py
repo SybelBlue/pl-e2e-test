@@ -33,6 +33,9 @@ def _runtime_context(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
         "[project]\nname='prairielearn'\nversion='0.0.0'\n"
     )
     (runtime_root / "elements").mkdir()
+    schema = runtime_root / "src/schemas/schemas/infoQuestion.json"
+    schema.parent.mkdir(parents=True)
+    schema.write_text("{}")
     monkeypatch.setenv("PL_E2E_RUNTIME_ROOT", str(runtime_root))
     monkeypatch.setenv("PL_E2E_RUNTIME_URL", "https://example.test/PrairieLearn.git")
     monkeypatch.setenv("PL_E2E_RUNTIME_SELECTOR", "latest")

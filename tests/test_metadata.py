@@ -5,8 +5,10 @@ from pathlib import Path
 
 import pytest
 
+from pl_e2e_test import metadata
 from pl_e2e_test.errors import HarnessError
 from pl_e2e_test.metadata import load_json, validate_question_metadata
+from pl_e2e_test.runtime import PrairieLearnIdentity, RuntimeContext
 
 
 @pytest.mark.parametrize("invalid", ["{", '{"value": NaN}', "[] trailing"])
@@ -38,3 +40,48 @@ def test_info_json_is_validated_against_course_schema(tmp_path: Path) -> None:
 
     path.write_text('{"type":"v3"}', encoding="utf-8")
     assert validate_question_metadata(path, tmp_path) == {"type": "v3"}
+
+
+def test_missing_course_schema_uses_selected_runtime_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    schema = runtime_root / "src/schemas/schemas/infoQuestion.json"
+    schema.parent.mkdir(parents=True)
+    schema.write_text('{"type":"object","required":["type"]}')
+    context = RuntimeContext(
+        PrairieLearnIdentity("https://example.test/pl.git", "release", "a" * 40),
+        runtime_root,
+        None,
+    )
+    monkeypatch.setattr(metadata, "active_runtime", lambda: context)
+    info_path = tmp_path / "info.json"
+    info_path.write_text('{"type":"v3"}')
+
+    assert validate_question_metadata(info_path, tmp_path) == {"type": "v3"}
+    info_path.write_text("{}")
+    with pytest.raises(HarnessError, match="metadata schema validation failed"):
+        validate_question_metadata(info_path, tmp_path)
+
+    course_schema = tmp_path / ".prairielearn/schemas/infoQuestion.json"
+    course_schema.parent.mkdir(parents=True)
+    course_schema.write_text("{}")
+    assert validate_question_metadata(info_path, tmp_path) == {}
+    course_schema.write_text("{")
+    with pytest.raises(HarnessError, match="invalid JSON") as exc:
+        validate_question_metadata(info_path, tmp_path)
+    assert str(course_schema) in str(exc.value)
+
+
+def test_missing_question_schema_has_actionable_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(metadata, "active_runtime", lambda: None)
+    info_path = tmp_path / "info.json"
+    info_path.write_text('{"type":"v3"}')
+
+    with pytest.raises(
+        HarnessError, match="Question metadata schema is missing"
+    ) as exc:
+        validate_question_metadata(info_path, tmp_path)
+    assert ".prairielearn/schemas/infoQuestion.json" in str(exc.value)

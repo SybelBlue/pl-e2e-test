@@ -8,6 +8,7 @@ from jsonschema import FormatChecker
 from jsonschema.validators import validator_for
 
 from .errors import HarnessError
+from .runtime import active_runtime
 
 
 def _reject_constant(value: str) -> None:
@@ -29,7 +30,18 @@ def validate_question_metadata(info_path: Path, course_root: Path) -> dict[str, 
     if not isinstance(metadata, dict):
         raise HarnessError(f"{info_path}: top-level JSON value must be an object")
 
-    schema_path = course_root / ".prairielearn" / "schemas" / "infoQuestion.json"
+    course_schema = course_root / ".prairielearn" / "schemas" / "infoQuestion.json"
+    if course_schema.is_file():
+        schema_path = course_schema
+    else:
+        runtime = active_runtime()
+        if runtime is None or not runtime.question_schema_path.is_file():
+            raise HarnessError(
+                f"Question metadata schema is missing: {course_schema}. "
+                "Run questions with `pl-e2e-test run` to use the selected "
+                "PrairieLearn schema, or add the schema to the course."
+            )
+        schema_path = runtime.question_schema_path
     schema = load_json(schema_path)
     validator_class = validator_for(schema)
     validator_class.check_schema(schema)

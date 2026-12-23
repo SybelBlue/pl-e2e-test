@@ -14,6 +14,7 @@ from ._options import scan_options
 from .config import load_config
 from .errors import HarnessError
 from .repository import (
+    _QUESTION_SCHEMA_RELATIVE_PATH,
     PrairieLearnRepository,
     PrairieLearnSource,
     installed_prairielearn_source,
@@ -53,6 +54,10 @@ class RuntimeContext:
     @property
     def elements_path(self) -> Path:
         return self.root / "elements"
+
+    @property
+    def question_schema_path(self) -> Path:
+        return self.root / _QUESTION_SCHEMA_RELATIVE_PATH
 
 
 @dataclass(frozen=True, slots=True)

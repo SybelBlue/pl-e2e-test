@@ -173,6 +173,71 @@ def test_persistent_runtime_is_materialized_once_at_a_stable_path(
     assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
 
 
+def test_question_schema_is_fetched_once_without_rehydrating_runtime(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "c" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    managed.materialize_runtime()
+
+    schema = managed.materialize_question_schema()
+    assert schema.read_bytes() == b"{}"
+    shutil.rmtree(managed.cache_path)
+    assert managed.materialize_question_schema() == schema
+    assert git_backend.schema_reads == [(managed.cache_path, source.commit)]
+    assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
+    assert len(git_backend.fetches) == 1
+
+
+def test_question_schema_failure_names_selected_revision(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "c" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.schema_failures.add((source.url, source.commit))
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    with pytest.raises(HarnessError, match="Unable to read infoQuestion.json") as exc:
+        managed.materialize_question_schema()
+    assert source.commit in str(exc.value)
+    assert "infoQuestion.json is missing" in str(exc.value)
+
+
+def test_question_schema_uses_authoritative_local_repository(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/fork.git", "a" * 40)
+    selected = fs_root / "worktree"
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.create_repository(selected, source.url, (source.commit,), bare=False)
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    assert managed.materialize_question_schema(selected).read_bytes() == b"{}"
+    assert git_backend.schema_reads == [(selected, source.commit)]
+    assert git_backend.fetches == []
+    assert not managed.cache_path.exists()
+
+
+def test_concurrent_schema_requests_share_one_fetch(tmp_path: Path) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "e" * 40)
+    git_backend = _StubGitBackend(schema_delay=0.05)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = repository.PrairieLearnRepository(
+        source, cache_root=tmp_path / "cache", _git=git_backend
+    )
+    managed.materialize_runtime()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(
+            pool.map(lambda _: managed.materialize_question_schema(), range(4))
+        )
+
+    assert paths == [paths[0]] * 4
+    assert paths[0].read_bytes() == b"{}"
+    assert git_backend.schema_reads == [(managed.cache_path, source.commit)]
+
+
 def test_persistent_runtime_reuse_ignores_read_only_bookkeeping(
     monkeypatch: pytest.MonkeyPatch,
     fs_root: Path,
