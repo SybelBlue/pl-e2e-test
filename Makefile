@@ -7,7 +7,7 @@ UV ?= uv
 RELEASE_MODE := $(filter current major minor patch,$(MAKECMDGOALS))
 
 .DEFAULT_GOAL := help
-.PHONY: help install test format format-check build smoke-dist release-check publish \
+.PHONY: help install test docs format format-check build smoke-dist release-check publish \
 	publish-pypi publish-self-hosted current major minor patch runner-build \
 	runner-start runner-ensure runner-stop runner-remove runner-status runner-logs \
 	clean-runner
@@ -30,6 +30,9 @@ test: ## Run tests, type checks, lint, and formatting checks
 	$(UV) run --active pyright
 	$(UV) run --active ruff check .
 	$(UV) run --active ruff format --check .
+
+docs: ## Build documentation with warnings treated as errors
+	$(UV) run --active --group docs sphinx-build -W --keep-going -b html docs docs/_build/html
 
 format: ## Format and autofix Python sources with Ruff
 	$(UV) run --active ruff check --fix .
