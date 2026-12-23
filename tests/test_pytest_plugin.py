@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 from rich.console import Console
 
 from prairielearn_e2e import pytest_plugin, reporting
+from prairielearn_e2e.discovery import QuestionCase
 from prairielearn_e2e.reporting import NativeReporter
 from prairielearn_e2e.sharding import Shard
 from prairielearn_e2e.ui import CliContext
@@ -109,6 +111,30 @@ def test_active_runtime_elements_are_isolated_per_test_session(tmp_path: Path) -
 
     assert not (runtime_root / "elements/pl-example/scratch.txt").exists()
     assert not (second / "pl-example/scratch.txt").exists()
+
+
+def test_reference_failure_points_to_question_html(tmp_path: Path) -> None:
+    question_dir = tmp_path / "questions" / "example"
+    question_dir.mkdir(parents=True)
+    (question_dir / "server.py").write_text("", encoding="utf-8")
+    question = QuestionCase(question_dir, tmp_path)
+    item = SimpleNamespace(
+        callspec=SimpleNamespace(params={"question_variant": (question, 17)}),
+        get_closest_marker=lambda name: object() if name == "references" else None,
+    )
+
+    location = pytest_plugin._item_source_location(cast(pytest.Item, item), None)
+
+    assert location is not None
+    assert location.path == "questions/example/question.html"
+    assert location.method == "references"
+    assert location.seed == 17
+
+    (question_dir / "server.py").unlink()
+    without_server = pytest_plugin._item_source_location(cast(pytest.Item, item), None)
+    assert without_server is not None
+    assert without_server.path == location.path
+    assert without_server.method == "references"
 
 
 def test_shard_report_requires_sharding() -> None:

@@ -82,6 +82,14 @@ def test_question_prepare(
     _run_check(question_variant, request, "prepare", QuestionHarness.run_prepare)
 
 
+@pytest.mark.references
+def test_question_references(
+    question_variant: tuple[QuestionCase | None, int],
+    request: pytest.FixtureRequest,
+) -> None:
+    _run_check(question_variant, request, "references", QuestionHarness.run_references)
+
+
 @pytest.mark.render
 def test_question_render(
     question_variant: tuple[QuestionCase | None, int],

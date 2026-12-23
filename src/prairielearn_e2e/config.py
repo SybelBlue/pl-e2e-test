@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+import re
 import stat
 import tempfile
 import tomllib
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import tomlkit
@@ -22,9 +23,29 @@ class HarnessConfig:
         'pl-sketch[read-only="1"]',
     )
     prairielearn_version: str = "latest"
+    allowed_unregistered_elements: dict[str, str] = field(default_factory=dict)
 
 
 DEFAULT_CONFIG = HarnessConfig()
+
+
+def parse_allowed_unregistered_elements(value: object, context: str) -> dict[str, str]:
+    """Validate exact element-tag exceptions and their explanations."""
+
+    if not isinstance(value, dict):
+        raise TypeError(f"{context} must be a table of element tags and reasons")
+    result: dict[str, str] = {}
+    for tag, reason in value.items():
+        if (
+            not isinstance(tag, str)
+            or re.fullmatch(r"[a-z][a-z0-9._:-]*", tag) is None
+            or "-" not in tag
+        ):
+            raise TypeError(f"{context} keys must be exact lowercase hyphenated tags")
+        if not isinstance(reason, str) or not reason.strip():
+            raise TypeError(f"{context}[{tag!r}] must be a non-empty reason")
+        result[tag] = reason.strip()
+    return result
 
 
 def _config_path(
@@ -82,6 +103,10 @@ def load_config(
 
     return HarnessConfig(
         prairielearn_version=prairielearn_version.strip(),
+        allowed_unregistered_elements=parse_allowed_unregistered_elements(
+            config.get("allowedUnregisteredElements", {}),
+            "tool.pl-e2e-test.allowedUnregisteredElements",
+        ),
         element_solution_answer_selectors=selectors(
             "elementSolutionSelectors", DEFAULT_CONFIG.element_solution_answer_selectors
         ),

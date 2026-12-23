@@ -35,7 +35,21 @@ class LifecycleResult:
     submission_html: str
 
 
-type LifecycleCheck = Literal["generate", "prepare", "render", "grade"]
+type LifecycleCheck = Literal["generate", "prepare", "references", "render", "grade"]
+
+# Standard MathML and SVG names are not PrairieLearn element references.
+_STANDARD_HYPHENATED_TAGS = frozenset(
+    {
+        "annotation-xml",
+        "color-profile",
+        "font-face",
+        "font-face-format",
+        "font-face-name",
+        "font-face-src",
+        "font-face-uri",
+        "missing-glyph",
+    }
+)
 
 
 def _aggregate_score(data: dict[str, Any], partial_credit: bool) -> None:
@@ -322,14 +336,8 @@ class QuestionHarness:
         show_correct: bool,
         submission: dict[str, Any] | None = None,
     ) -> str:
-        state = self._phase_data(
-            "render",
-            base,
-            **(submission or {}),
-            panel=panel,
-            correct_answer_shown=show_correct,
-            editable=panel == "question",
-            num_valid_submissions=1 if submission else 0,
+        state = self._render_data(
+            base, panel=panel, show_correct=show_correct, submission=submission
         )
         rendered, _ = self._process("render", source, state, server)
         assert isinstance(rendered, str)
@@ -340,6 +348,81 @@ class QuestionHarness:
                 + ", ".join(sorted(unresolved))
             )
         return rendered
+
+    def _render_data(
+        self,
+        base: dict[str, Any],
+        *,
+        panel: str,
+        show_correct: bool,
+        submission: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self._phase_data(
+            "render",
+            base,
+            **(submission or {}),
+            panel=panel,
+            correct_answer_shown=show_correct,
+            editable=panel == "question",
+            num_valid_submissions=1 if submission is not None else 0,
+        )
+
+    def _check_references(
+        self,
+        source: str,
+        prepared_html: str,
+        base: dict[str, Any],
+        *,
+        seed: int,
+        show_correct: bool,
+    ) -> None:
+        allowed = {
+            **self.config.allowed_unregistered_elements,
+            **self.question.e2e_config().allowed_unregistered_elements,
+        }
+        panels = (
+            ("question", "answer", "submission")
+            if show_correct
+            else (
+                "question",
+                "submission",
+            )
+        )
+        contexts = {"prepare": prepared_html}
+        for panel in panels:
+            state = self._render_data(
+                base,
+                panel=panel,
+                show_correct=show_correct,
+                submission={} if panel == "submission" else None,
+            )
+            contexts[panel] = self._template(source, state)
+
+        missing: dict[str, set[str]] = {}
+        for context, html in contexts.items():
+            for fragment in lxml.html.fragments_fromstring(html):
+                if isinstance(fragment, str):
+                    continue
+                for element in fragment.iter():
+                    tag = element.tag
+                    if (
+                        isinstance(tag, str)
+                        and "-" in tag
+                        and tag not in _STANDARD_HYPHENATED_TAGS
+                        and tag not in self.backend.elements
+                        and tag not in allowed
+                    ):
+                        missing.setdefault(tag, set()).add(context)
+        if missing:
+            order = ("prepare", "question", "answer", "submission")
+            details = ", ".join(
+                f"<{tag}> ({', '.join(panel for panel in order if panel in missing[tag])})"
+                for tag in sorted(missing)
+            )
+            raise HarnessError(
+                f"{self.question.directory / 'question.html'}: seed {seed} "
+                f"references unregistered elements: {details}"
+            )
 
     @staticmethod
     def _dynamic_filenames(html: str) -> tuple[str, ...]:
@@ -406,6 +489,15 @@ class QuestionHarness:
                 return None
 
             show_correct = metadata.get("showCorrectAnswer", True)
+            if through == "references":
+                self._check_references(
+                    source,
+                    prepared_html,
+                    base,
+                    seed=seed,
+                    show_correct=show_correct,
+                )
+                return None
             answer_names = validate_declared_answers(
                 prepared_html, base["correct_answers"], show_correct, self.config
             )
@@ -518,6 +610,9 @@ class QuestionHarness:
 
     def run_prepare(self, seed: int) -> None:
         self._run(seed, "prepare")
+
+    def run_references(self, seed: int) -> None:
+        self._run(seed, "references")
 
     def run_render(self, seed: int) -> None:
         self._run(seed, "render")

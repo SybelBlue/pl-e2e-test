@@ -14,6 +14,7 @@ from prairielearn_e2e.harness import _associated_answer_name
 class RecordingBackend:
     def __init__(self) -> None:
         self.phases: list[Phase] = []
+        self.elements: dict[str, object] = {}
 
     def process(
         self, phase: Phase, html: str, data: dict[str, Any]
@@ -171,6 +172,7 @@ def _answer_harness(
     [
         ("run_generate", []),
         ("run_prepare", ["prepare"]),
+        ("run_references", ["prepare"]),
         ("run_render", ["prepare", "render", "render"]),
     ],
 )
@@ -182,6 +184,83 @@ def test_phase_checks_stop_before_grading(
     getattr(harness, method_name)(0)
 
     assert backend.phases == expected_phases
+
+
+def test_references_check_uses_seed_and_all_panel_contexts(tmp_path: Path) -> None:
+    harness, backend = _harness(tmp_path)
+    backend.elements = {"pl-known": object(), "course-widget": object()}
+    (harness.question.directory / "question.html").write_text(
+        "<pl-known/><course-widget/><p>ordinary HTML</p>"
+        "<math><annotation-xml/></math><svg><font-face/></svg>"
+        "<!-- <pl-commented/> -->"
+        '<script>const sample = "<pl-script/>";</script>'
+        "{{#params.variant}}<pl-variant/>{{/params.variant}}"
+        "{{#panel}}<x-{{panel}}/>{{/panel}}",
+        encoding="utf-8",
+    )
+    (harness.question.directory / "server.py").write_text(
+        "def generate(data):\n"
+        "    data['params']['variant'] = data['variant_seed'] == 1\n",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(HarnessError) as first:
+        harness.run_references(0)
+    message = str(first.value)
+    assert "seed 0" in message
+    assert "<pl-variant>" not in message
+    assert "<pl-commented>" not in message
+    assert "<pl-script>" not in message
+    assert "<annotation-xml>" not in message
+    assert "<font-face>" not in message
+    assert "<x-question> (question)" in message
+    assert "<x-answer> (answer)" in message
+    assert "<x-submission> (submission)" in message
+    assert backend.phases == ["prepare"]
+
+    with pytest.raises(HarnessError) as second:
+        harness.run_references(1)
+    assert "<pl-variant> (prepare, question, answer, submission)" in str(second.value)
+
+
+def test_references_check_merges_course_and_question_exceptions(tmp_path: Path) -> None:
+    harness, backend = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(
+        "<x-course/><x-local/><pl-missing/>", encoding="utf-8"
+    )
+    (harness.question.directory / ".question-e2e.json").write_text(
+        '{"allowed_unregistered_elements":{"x-local":"browser component"}}',
+        encoding="utf-8",
+    )
+    configured = QuestionHarness(
+        harness.question,
+        cast(PrairieLearnBackend, backend),
+        config=HarnessConfig(
+            allowed_unregistered_elements={"x-course": "browser component"}
+        ),
+    )
+
+    with pytest.raises(HarnessError) as error:
+        configured.run_references(0)
+    assert "<pl-missing>" in str(error.value)
+    assert "<x-course>" not in str(error.value)
+    assert "<x-local>" not in str(error.value)
+
+
+def test_references_check_omits_answer_panel_when_disabled(tmp_path: Path) -> None:
+    harness, _ = _harness(tmp_path)
+    (harness.question.directory / "info.json").write_text(
+        '{"type":"v3","showCorrectAnswer":false}', encoding="utf-8"
+    )
+    (harness.question.directory / "question.html").write_text(
+        "{{#panel}}<x-{{panel}}/>{{/panel}}", encoding="utf-8"
+    )
+
+    with pytest.raises(HarnessError) as error:
+        harness.run_references(0)
+    assert "<x-question>" in str(error.value)
+    assert "<x-submission>" in str(error.value)
+    assert "<x-answer>" not in str(error.value)
 
 
 def test_json_boundaries_normalize_data_between_lifecycle_steps(
