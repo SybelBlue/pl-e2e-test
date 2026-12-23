@@ -333,14 +333,35 @@ Use `--config path/to/settings.toml` to select another TOML file with the same
 The `references` case runs for every selected seed, including manual-grading
 questions. After generate and prepare, it checks element tags in the rendered
 question and answer (when enabled) panels. The `grade` case checks the submission
-panel after grading a real submission.
-PrairieLearn processes
-registered elements first, so their child tags and literal code samples are handled
-by the owning element. Remaining `pl-*` and other hyphenated tags are reported unless
-they have a named exception. Ordinary HTML, standard MathML and SVG tags, comments,
-and script text are ignored. This check does not
+panel after grading a real submission. The selected PrairieLearn runtime processes
+registered elements and their children first. Remaining `pl-*` and other hyphenated
+tags are reported unless they have a named exception. Ordinary HTML, standard
+MathML and SVG tags, comments, and script text are ignored. This check does not
 run grading, so a branch that requires a particular submitted answer is checked
 only if one of these contexts produces it.
+
+The selected runtime validates static files that its elements open during prepare
+or render. The harness also checks local client-file URLs in rendered panels
+against the current question and course directories. The `grade` case does the
+same for its tested submission panel after submission data is available. These
+checks follow the selected runtime's file attributes and directory rules rather
+than a built-in element list maintained by the harness. The URL scan covers
+`src`, `href`, `poster`, and `<object data>`; it does not parse `srcset` or CSS
+`url()` values.
+
+For generated-file URLs in the rendered question or answer panel,
+including URLs from elements inside a `pl-template`, `references` requests each
+file with that seed's variant data and requires nonempty content. The `grade`
+case does the same for URLs in its tested submission panel, using the
+graded submission data.
+`file(data)` may return text, bytes, or a file-like object. A filename without a
+handler, or one for which the handler returns no data, fails with the seed,
+panel, and filename. Image format validation is outside this check. During
+grading, file data produced for a name absent from the rendered panels produces
+a warning instead of failing the case. A hook error while probing an unreferenced
+name also warns; harness contract violations still fail grading.
+`skip_methods.references` also skips
+submission-panel reference checks during grading.
 
 Allow intentional browser-only custom tags with a reason in the course config:
 

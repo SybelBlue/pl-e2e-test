@@ -10,6 +10,7 @@ from rich.console import Console
 
 from prairielearn_e2e import pytest_plugin, reporting
 from prairielearn_e2e.discovery import QuestionCase
+from prairielearn_e2e.errors import FileReferenceError
 from prairielearn_e2e.reporting import NativeReporter
 from prairielearn_e2e.sharding import Shard
 from prairielearn_e2e.ui import CliContext
@@ -135,6 +136,28 @@ def test_reference_failure_points_to_question_html(tmp_path: Path) -> None:
     assert without_server is not None
     assert without_server.path == location.path
     assert without_server.method == "references"
+
+
+def test_empty_dynamic_file_points_to_file_hook(tmp_path: Path) -> None:
+    question_dir = tmp_path / "questions/example"
+    question_dir.mkdir(parents=True)
+    (question_dir / "server.py").write_text(
+        "def file(data):\n    return None\n", encoding="utf-8"
+    )
+    question = QuestionCase(question_dir, tmp_path)
+    item = SimpleNamespace(
+        callspec=SimpleNamespace(params={"question_variant": (question, 17)}),
+        get_closest_marker=lambda name: object() if name == "references" else None,
+    )
+    error = FileReferenceError("empty", file_hook_defined=True)
+
+    location = pytest_plugin._item_source_location(cast(pytest.Item, item), error)
+
+    assert location is not None
+    assert location.path == "questions/example/server.py"
+    assert location.line == 1
+    assert location.method == "file"
+    assert location.seed == 17
 
 
 def test_shard_report_requires_sharding() -> None:
