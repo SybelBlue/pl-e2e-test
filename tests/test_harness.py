@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import random
 from pathlib import Path
 from typing import Any, cast
 
+import numpy as np
 import pytest
 from prairielearn.internal.traverse import traverse_and_replace
 
@@ -214,6 +216,73 @@ def test_phase_checks_stop_before_grading(
     getattr(harness, method_name)(0)
 
     assert backend.phases == expected_phases
+
+
+def test_each_python_call_reseeds_and_reloads_server(tmp_path: Path) -> None:
+    harness, _ = _harness(tmp_path)
+    expected_python = random.Random(17).random()
+    expected_numpy = np.random.RandomState(17).random_sample()
+
+    class SeedBackend(RecordingBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            assert random.random() == expected_python
+            assert np.random.random() == expected_numpy
+            return super().process(phase, html, data)
+
+    source = (
+        "import random\n"
+        "import numpy as np\n"
+        "import_draw = random.random()\n"
+        "import_numpy_draw = np.random.random()\n"
+        "counter = 0\n"
+        "def generate(data):\n"
+        "    global counter\n"
+        "    counter += 1\n"
+        "    data['params']['draw'] = import_draw\n"
+        "    data['params']['numpy_draw'] = import_numpy_draw\n"
+        "def prepare(data):\n"
+        "    assert counter == 0\n"
+        "    assert data['params']['draw'] == import_draw\n"
+        "    assert data['params']['numpy_draw'] == import_numpy_draw\n"
+        "def render(data, html):\n"
+        "    assert counter == 0\n"
+        "    assert data['params']['draw'] == import_draw\n"
+        "    return html\n"
+    )
+    (harness.question.directory / "server.py").write_text(source, encoding="utf-8")
+    seeded = SeedBackend()
+    fresh_harness = QuestionHarness(
+        harness.question, cast(PrairieLearnBackend, seeded), course_root=tmp_path
+    )
+
+    fresh_harness.run_render(17)
+
+    assert seeded.phases == ["prepare", "render", "render"]
+
+
+def test_mustache_uses_javascript_boolean_and_object_rules() -> None:
+    template = (
+        "{{params.enabled}}/{{params.disabled}}/{{params.empty}}"
+        "/{{params.items}}/{{params.score}}"
+        "{{#params.empty}}/shown{{/params.empty}}"
+        "{{^params.empty}}/hidden{{/params.empty}}"
+        "{{#params.disabled}}/wrong{{/params.disabled}}"
+    )
+    data = {
+        "params": {
+            "enabled": True,
+            "disabled": False,
+            "empty": {},
+            "items": [True, None, {}],
+            "score": 3.0,
+        }
+    }
+
+    assert QuestionHarness._template(template, data) == (
+        "true/false/[object Object]/true,,[object Object]/3/shown"
+    )
 
 
 def test_references_check_uses_seed_and_pre_submission_panels(tmp_path: Path) -> None:

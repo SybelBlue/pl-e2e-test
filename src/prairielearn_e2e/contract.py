@@ -239,6 +239,30 @@ def _json_failure_path(value: Any, path: str, active_containers: set[int]) -> st
     return path
 
 
+def _javascript_round_trip(value: Any) -> Any:
+    """Model JSON.parse/JSON.stringify between PrairieLearn's Python calls."""
+    if isinstance(value, float) and value.is_integer() and abs(value) < 1e21:
+        return int(value)
+    if isinstance(value, list):
+        return [_javascript_round_trip(item) for item in value]
+    if isinstance(value, dict):
+        # JS enumerates array-index keys first, in numeric order. Other keys
+        # retain their insertion order (including strings such as "01").
+        def array_index(key: str) -> int | None:
+            if len(key) > 10 or not key.isascii() or not key.isdecimal():
+                return None
+            index = int(key)
+            return index if str(index) == key and index < 2**32 - 1 else None
+
+        indices = sorted(
+            (key for key in value if array_index(key) is not None),
+            key=int,
+        )
+        others = [key for key in value if array_index(key) is None]
+        return {key: _javascript_round_trip(value[key]) for key in (*indices, *others)}
+    return value
+
+
 def validate_serializable(data: dict[str, Any], phase: Phase) -> None:
     """Validate and normalize data at PrairieLearn's Python-to-JSON boundary."""
 
@@ -273,7 +297,7 @@ def validate_serializable(data: dict[str, Any], phase: Phase) -> None:
         )
 
     data.clear()
-    data.update(normalized)
+    data.update(_javascript_round_trip(normalized))
 
 
 def snapshot(data: dict[str, Any], phase: Phase) -> dict[str, Any]:

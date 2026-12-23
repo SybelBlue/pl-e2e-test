@@ -93,6 +93,23 @@ def test_json_boundary_normalizes_nested_tuples_in_place() -> None:
     assert data["params"] == {"outer": [[1], [{"inner": [2, 3]}]]}
 
 
+def test_json_boundary_applies_javascript_numbers_and_key_order() -> None:
+    data = valid_data("generate")
+    data["params"] = {
+        "values": [3.0, {"10": 10.0, "2": 2.0, "01": 1.0, "0": -0.0}],
+    }
+
+    validate_serializable(data, "generate")  # type: ignore[arg-type]
+
+    values = data["params"]["values"]  # type: ignore[index]
+    assert isinstance(values, list)
+    assert values[0] == 3 and type(values[0]) is int
+    keys = values[1]
+    assert isinstance(keys, dict)
+    assert list(keys) == ["0", "2", "10", "01"]
+    assert all(type(item) is int for item in keys.values())
+
+
 def test_json_boundary_normalizes_supported_object_keys() -> None:
     data = valid_data("grade")
     data["partial_scores"] = {
