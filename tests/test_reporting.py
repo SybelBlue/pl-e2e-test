@@ -138,6 +138,36 @@ def test_merge_reports_writes_terminal_and_junit(
     assert [case.attrib["name"] for case in suite.findall("testcase")] == full
 
 
+def test_verbose_variant_summary_includes_references_failure(tmp_path: Path) -> None:
+    generated = "suite.py::test_question_generate[q-0]"
+    references = "suite.py::test_question_references[q-0]"
+    report = tmp_path / "report.pl-e2e-report.json"
+    _write_report(
+        report,
+        Shard(1, 1),
+        [generated, references],
+        [generated, references],
+        _complete(generated) + _complete(references, "failed"),
+        exit_status=1,
+    )
+    output = io.StringIO()
+    console = Console(file=output, width=120, force_terminal=False)
+
+    assert (
+        merge_reports(
+            [report],
+            tmp_path / "results.xml",
+            context=CliContext(console=console, error_console=console, verbose=1),
+        )
+        == 1
+    )
+
+    lines = output.getvalue().splitlines()
+    assert "FAILED q-0" in lines
+    assert "PASSED q-0" not in lines
+    assert not any(line == f"FAILED {references}" for line in lines)
+
+
 def test_merge_reports_manual_skips_separately_from_noteworthy_skips(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
