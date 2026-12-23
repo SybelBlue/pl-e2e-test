@@ -39,9 +39,11 @@ type LifecycleCheck = Literal["generate", "prepare", "references", "render", "gr
 
 
 class ReferencePrerequisiteError(Exception):
-    """A generate or prepare failure encountered by the references case."""
+    """A lifecycle failure encountered while checking references."""
 
-    def __init__(self, method: Literal["generate", "prepare"], cause: Exception):
+    def __init__(
+        self, method: Literal["generate", "prepare", "render"], cause: Exception
+    ):
         super().__init__(str(cause))
         self.method = method
         self.cause = cause
@@ -58,6 +60,7 @@ _STANDARD_HYPHENATED_TAGS = frozenset(
         "font-face-src",
         "font-face-uri",
         "missing-glyph",
+        "math-field",
     }
 )
 
@@ -400,14 +403,16 @@ class QuestionHarness:
         )
         contexts: dict[str, str] = {}
         for panel in panels:
-            contexts[panel] = self._render(
-                source,
-                base,
-                server,
-                panel=panel,
-                show_correct=show_correct,
-                submission={} if panel == "submission" else None,
-            )
+            try:
+                contexts[panel] = self._render(
+                    source,
+                    base,
+                    server,
+                    panel=panel,
+                    show_correct=show_correct,
+                )
+            except Exception as exc:
+                raise ReferencePrerequisiteError("render", exc) from exc
 
         missing: dict[str, set[str]] = {}
         for context, html in contexts.items():

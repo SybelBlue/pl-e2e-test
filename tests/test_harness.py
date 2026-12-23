@@ -292,6 +292,50 @@ def test_references_check_omits_answer_panel_when_disabled(tmp_path: Path) -> No
     assert "<x-answer>" not in str(error.value)
 
 
+def test_references_renders_submission_without_claiming_a_submission(
+    tmp_path: Path,
+) -> None:
+    harness, _ = _harness(tmp_path)
+
+    class SubmissionBackend(RecordingBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render" and data["panel"] == "submission":
+                assert data["num_valid_submissions"] == 0
+                assert not data["submitted_answers"]
+            return super().process(phase, html, data)
+
+    checked = QuestionHarness(
+        harness.question, cast(PrairieLearnBackend, SubmissionBackend())
+    )
+    checked.run_references(0)
+
+
+def test_references_accepts_math_field_emitted_by_symbolic_input(
+    tmp_path: Path,
+) -> None:
+    harness, _ = _harness(tmp_path)
+    (harness.question.directory / "question.html").write_text(
+        '<pl-symbolic-input answers-name="a" formula-editor="true"/>',
+        encoding="utf-8",
+    )
+
+    class FormulaBackend(RecordingBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            result = super().process(phase, html, data)
+            if phase == "render":
+                return "<math-field></math-field>", set()
+            return result
+
+    checked = QuestionHarness(
+        harness.question, cast(PrairieLearnBackend, FormulaBackend())
+    )
+    checked.run_references(0)
+
+
 def test_references_check_respects_element_owned_children_and_code(
     tmp_path: Path,
 ) -> None:

@@ -246,7 +246,7 @@ def test_manual_question_still_checks_references(tmp_path: Path) -> None:
     assert backend.phases == ["prepare", "render", "render", "render"]
 
 
-@pytest.mark.parametrize("method", ["generate", "prepare"])
+@pytest.mark.parametrize("method", ["generate", "prepare", "render"])
 def test_references_inherits_prerequisite_skips(tmp_path: Path, method: str) -> None:
     question = _lifecycle_question(tmp_path, "Internal")
     (question.directory / ".question-e2e.json").write_text(
@@ -267,7 +267,7 @@ def test_references_inherits_prerequisite_skips(tmp_path: Path, method: str) -> 
     assert backend.phases == []
 
 
-@pytest.mark.parametrize("method", ["generate", "prepare"])
+@pytest.mark.parametrize("method", ["generate", "prepare", "render"])
 def test_references_inherits_prerequisite_expected_errors(
     tmp_path: Path, method: str
 ) -> None:
@@ -279,7 +279,8 @@ def test_references_inherits_prerequisite_expected_errors(
         encoding="utf-8",
     )
     (question.directory / "server.py").write_text(
-        f"def {method}(data):\n    raise ValueError('known upstream issue')\n",
+        f"def {method}(data{', html' if method == 'render' else ''}):\n"
+        "    raise ValueError('known upstream issue')\n",
         encoding="utf-8",
     )
     audit = ExpectedErrorAudit()

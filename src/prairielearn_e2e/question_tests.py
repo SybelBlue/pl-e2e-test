@@ -29,7 +29,9 @@ def _run_check(
     assert question is not None
     config = question.e2e_config()
     skip_methods = (
-        ("references", "generate", "prepare") if method == "references" else (method,)
+        ("references", "generate", "prepare", "render")
+        if method == "references"
+        else (method,)
     )
     for skip_method in skip_methods:
         if reason := config.skip_methods.get(skip_method):
