@@ -6,9 +6,8 @@
 - Git 2.30 or newer
 - uv 0.9 or newer
 
-The harness depends on pytest, Pyright, Ruff, Chevron, JSON Schema, lxml, NumPy,
-and PrairieLearn. PrairieLearn's Python package is currently consumed from its Git
-repository, so the course project must tell uv where to resolve that dependency:
+In your course project's `pyproject.toml`, add the package to the development group
+and tell uv where to resolve PrairieLearn's Python package:
 
 ```toml
 [dependency-groups]
@@ -26,15 +25,7 @@ uv lock
 uv sync
 ```
 
-For local development of this package, use a path source in the consuming project:
-
-```toml
-[tool.uv.sources.pl-e2e-test]
-path = "../pl-e2e-test"
-editable = true
-```
-
-## Running lifecycle tests
+## Run your first tests
 
 Pass a question, a directory of questions, or an `info.json` file. Repeat
 `--question-path` to select multiple roots:
@@ -45,8 +36,8 @@ uv run pl-e2e-test run \
   --seed-count 3
 ```
 
-The installed suite exposes separate `generate`, `prepare`, `references`, `render`, and `grade`
-pytest markers. Put pytest selection and execution arguments after `--`:
+The command exits unsuccessfully when a check fails. To run one question or a subset
+of lifecycle checks, use a narrower path and put pytest selection options after `--`:
 
 ```sh
 uv run pl-e2e-test -vv run \
@@ -54,28 +45,17 @@ uv run pl-e2e-test -vv run \
   --fuzz-seeds -- -m render -x
 ```
 
-The native reporter owns progress, capture, tracebacks, summaries, and color. Use
-repeatable global `-q` or `-v` flags and `--color auto|always|never`; pytest
-presentation flags such as `-q`, `-v`, `--tb`, `-r`, `--color`, and `-s` are rejected
-after `--`. `NO_COLOR`, `FORCE_COLOR`, and `CLICOLOR_FORCE` are also honored.
-Lifecycle results point back to course source while retaining the reproducible seed,
-for example `FAILED questions/chapter/example/server.py:42 — grade [seed=12345]`.
-Manual-only grade checks use the distinct `MANUAL` status and count, while remaining
-skipped for JUnit consumers (`<skipped type="manual">`). They are omitted from the
-short noteworthy summary so ordinary `SKIPPED` entries and their reasons stay visible.
+The installed suite exposes `generate`, `prepare`, `references`, `render`, and `grade`
+pytest markers. Use the tool's global `-q`, `-v`, and `--color` options for terminal
+output; pytest presentation options are not supported after `--`. Results include the
+source location and seed, for example
+`FAILED questions/chapter/example/server.py:42 — grade [seed=12345]`.
 
-To preview the terminal UX without a PrairieLearn course or network access, run:
-
-```sh
-uv run python scripts/demo_cli.py
-uv run python scripts/demo_cli.py --color always mixed verbose cli-error
-uv run python scripts/demo_cli.py --list
-```
-
-The demo covers help and CLI errors plus passing, failing, skipped, xfailed/xpassed,
-warning, collection-error, empty-selection, quiet, verbose, and aggregate shard progress
-output.
+## Replay a variant
 
 `--fuzz-seeds` creates and reports a random 64-bit master seed. Reproduce the same
 variant set with `--fuzz-seed N`. Without either option, deterministic seeds start at
 zero. Question metadata with `singleVariant: true` always uses seed zero.
+
+For automated runs, see {doc}`use-in-ci`. For PrairieLearn revision selection and
+configuration, see {doc}`runtime` and {doc}`configuration`.

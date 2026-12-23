@@ -1,7 +1,5 @@
 # Parallel runs
 
-## Local parallel runs
-
 Run multiple shards in one machine or CI job, with six concurrent processes by default:
 
 ```sh
@@ -63,82 +61,5 @@ test-e2e-fuzz-sharded:
 		--seed-count "$(E2E_FUZZ_SEED_COUNT)" $(E2E_FUZZ_SEED_ARG) $(E2E_PRAIRIELEARN_ARG) -- $(PYTEST_ARGS)
 ```
 
-## CI sharding
-
-Use `--shard INDEX/COUNT` to divide the selected question variants between parallel
-jobs. The index is one-based. All selected lifecycle checks for one question and seed
-stay together, and variants are assigned round-robin so shard sizes differ by at most
-one. Pytest filters such as `-m` and `-k` are applied before sharding.
-
-Add `--shard-report PATH` to write a mergeable result blob. Every shard must use the
-same checkout and arguments. Sharded fuzz runs must also use one explicit shared
-`--fuzz-seed`; automatic random fuzz seeds are rejected. After downloading all blobs,
-merge them into a combined terminal summary and JUnit report:
-
-```sh
-uv run pl-e2e-test reports e2e-reports \
-  --junitxml pl-e2e-results.xml
-```
-
-The merger rejects missing or duplicate shards, mismatched test collections, mixed
-fuzz seeds, corrupt reports, and tests left unexecuted by interruption or `-x`.
-It exits unsuccessfully when the aggregate suite failed or was incomplete.
-
-For example, a course can use this GitHub Actions matrix:
-
-```yaml
-jobs:
-  e2e:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v9
-        with:
-          enable-cache: true
-      - run: uv python install && uv sync --locked
-      - name: Run shard
-        run: |
-          uv run pl-e2e-test run \
-            --question-path questions \
-            --seed-count 10 \
-            --fuzz-seed "${{ github.run_id }}" \
-            --shard "${{ matrix.shard }}/4" \
-            --shard-report "e2e-reports/shard-${{ matrix.shard }}.pl-e2e-report.json"
-      - name: Upload shard report
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: e2e-report-${{ matrix.shard }}
-          path: e2e-reports/
-          if-no-files-found: error
-          retention-days: 1
-
-  e2e-report:
-    if: ${{ !cancelled() }}
-    needs: e2e
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v9
-      - run: uv python install && uv sync --locked
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: e2e-report-*
-          path: e2e-reports
-          merge-multiple: true
-      - name: Merge reports
-        run: |
-          uv run pl-e2e-test reports e2e-reports \
-            --junitxml pl-e2e-results.xml
-      - name: Upload merged JUnit report
-        if: ${{ always() }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: pl-e2e-results
-          path: pl-e2e-results.xml
-          if-no-files-found: warn
-```
+For separate CI jobs, shard reports, and a complete GitHub Actions example, see
+{doc}`use-in-ci`.
