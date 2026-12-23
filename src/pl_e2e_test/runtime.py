@@ -386,7 +386,7 @@ def bootstrap_command(
                 str(runtime.python_path),
                 "python",
                 "-m",
-                "prairielearn_e2e",
+                "pl_e2e_test",
                 *command,
             ],
             cwd=caller_cwd,

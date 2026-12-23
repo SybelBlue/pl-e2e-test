@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from prairielearn_e2e._git import _GitError, _GitFetchError
+from pl_e2e_test._git import _GitError, _GitFetchError
 
 _FileContents = str | bytes
 

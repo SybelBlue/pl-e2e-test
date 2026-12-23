@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e.regression import _variant_seed, add_regression_seed
+from pl_e2e_test.regression import _variant_seed, add_regression_seed
 
 
 def _question(root: Path, name: str = "chapter/example") -> Path:

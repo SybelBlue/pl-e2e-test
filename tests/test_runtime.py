@@ -6,9 +6,9 @@ from typing import Any
 
 import pytest
 
-from prairielearn_e2e import runtime
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.repository import MaterializedRuntime
+from pl_e2e_test import runtime
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.repository import MaterializedRuntime
 
 
 def test_remote_latest_resolves_head(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -247,7 +247,7 @@ def test_bootstrap_uses_frozen_uv_overlay_and_exact_materialized_runtime(
     assert command[-5:] == [
         "python",
         "-m",
-        "prairielearn_e2e",
+        "pl_e2e_test",
         "--question-path",
         "questions",
     ]
@@ -313,7 +313,7 @@ def test_bootstrap_preserves_relative_paths_and_callers_working_directory(
     )
 
     launched, kwargs = calls[0]
-    forwarded = launched[launched.index("prairielearn_e2e") + 1 :]
+    forwarded = launched[launched.index("pl_e2e_test") + 1 :]
     assert forwarded == command
     assert kwargs["cwd"] == caller
 

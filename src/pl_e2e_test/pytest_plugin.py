@@ -521,9 +521,7 @@ def pytest_runtest_logreport(report: pytest.TestReport) -> None:
 def _missing_expected_error_report(group: ExpectedErrorGroup) -> pytest.TestReport:
     now = time.time()
     return pytest.TestReport(
-        nodeid=(
-            f"prairielearn_e2e::expected_error_audit[{group.question}:{group.method}]"
-        ),
+        nodeid=(f"pl_e2e_test::expected_error_audit[{group.question}:{group.method}]"),
         location=(group.config_path, None, f"expected error audit: {group.method}"),
         keywords={},
         outcome="failed",

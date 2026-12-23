@@ -5,14 +5,14 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import QuestionCase, discover_questions
-from prairielearn_e2e.discovery import (
+from pl_e2e_test import QuestionCase, discover_questions
+from pl_e2e_test.discovery import (
     E2EConfig,
     ExpectedError,
     load_e2e_config,
     variant_seeds,
 )
-from prairielearn_e2e.errors import HarnessError
+from pl_e2e_test.errors import HarnessError
 
 
 def _question(root: Path, name: str) -> Path:
@@ -138,7 +138,7 @@ def test_question_local_e2e_config_loads_expected_error_alternatives(
           "expected_errors": {
             "grade": [
               {
-                "type": "prairielearn_e2e.errors.HarnessError",
+                "type": "pl_e2e_test.errors.HarnessError",
                 "reason": "upstream issue 1"
               },
               {
@@ -155,7 +155,7 @@ def test_question_local_e2e_config_loads_expected_error_alternatives(
     assert case.e2e_expected_errors("grade") == (
         ExpectedError(
             reason="upstream issue 1",
-            exception_type="prairielearn_e2e.errors.HarnessError",
+            exception_type="pl_e2e_test.errors.HarnessError",
         ),
         ExpectedError(reason="upstream issue 2", match="arctan2"),
     )

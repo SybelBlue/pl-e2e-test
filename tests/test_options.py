@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from prairielearn_e2e._options import scan_options
+from pl_e2e_test._options import scan_options
 
 
 def test_scan_options_supports_inline_values_and_stops_at_boundary() -> None:

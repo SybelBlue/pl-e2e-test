@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.html_checks import (
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.html_checks import (
     element_solution_answer_names,
     non_gradable_answer_names,
     validate_declared_answers,

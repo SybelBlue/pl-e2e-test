@@ -5,7 +5,7 @@ import math
 
 import pytest
 
-from prairielearn_e2e.contract import (
+from pl_e2e_test.contract import (
     PHASE_FIELDS,
     Phase,
     snapshot,
@@ -13,7 +13,7 @@ from prairielearn_e2e.contract import (
     validate_serializable,
     validate_shape,
 )
-from prairielearn_e2e.errors import HarnessError
+from pl_e2e_test.errors import HarnessError
 
 
 def valid_data(phase: Phase) -> dict[str, object]:

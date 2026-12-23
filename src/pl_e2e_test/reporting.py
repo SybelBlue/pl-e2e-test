@@ -35,8 +35,8 @@ from .ui import CliContext
 
 REPORT_SCHEMA_VERSION = 3
 REPORT_GLOB = "*.pl-e2e-report.json"
-SOURCE_LOCATION_ATTR = "_prairielearn_e2e_source_location"
-OUTCOME_SUBTYPE_ATTR = "_prairielearn_e2e_outcome_subtype"
+SOURCE_LOCATION_ATTR = "_pl_e2e_test_source_location"
+OUTCOME_SUBTYPE_ATTR = "_pl_e2e_test_outcome_subtype"
 MANUAL_OUTCOME_SUBTYPE = "manual"
 
 
@@ -698,7 +698,7 @@ def _session_errors(
         if details:
             errors.append(
                 ItemResult(
-                    nodeid=f"prairielearn_e2e::{label}",
+                    nodeid=f"pl_e2e_test::{label}",
                     outcome="error",
                     duration=0.0,
                     detail="\n\n".join(details),
@@ -1178,7 +1178,7 @@ def _write_junit(path: Path, results: Sequence[ItemResult]) -> None:
             testsuite,
             "testcase",
             {
-                "classname": "prairielearn_e2e",
+                "classname": "pl_e2e_test",
                 "name": _xml_safe(result.nodeid),
                 "time": f"{result.duration:.6f}",
             },
@@ -1274,7 +1274,7 @@ def merge_reports(
         results.extend(
             ItemResult(
                 nodeid=(
-                    "prairielearn_e2e::expected_error_audit"
+                    "pl_e2e_test::expected_error_audit"
                     f"[{group.question}:{group.method}]"
                 ),
                 outcome="failed",

@@ -14,11 +14,11 @@ from typing import Any, Self, cast
 import pytest
 from rich.console import Console
 
-from prairielearn_e2e import parallel, run_parallel
-from prairielearn_e2e.reporting import write_empty_shard_report
-from prairielearn_e2e.runtime import PrairieLearnIdentity
-from prairielearn_e2e.sharding import parse_shard
-from prairielearn_e2e.ui import CliContext
+from pl_e2e_test import parallel, run_parallel
+from pl_e2e_test.reporting import write_empty_shard_report
+from pl_e2e_test.runtime import PrairieLearnIdentity
+from pl_e2e_test.sharding import parse_shard
+from pl_e2e_test.ui import CliContext
 
 TEST_IDENTITY = PrairieLearnIdentity(
     "https://example.test/PrairieLearn.git", "exact", "a" * 40
@@ -195,7 +195,7 @@ def test_orchestration_and_diagnostics(
     def popen(command: list[str], **kwargs: Any) -> FinishedProcess:
         commands.append(command)
         assert kwargs["cwd"] == tmp_path
-        assert command[:3] == [sys.executable, "-m", "prairielearn_e2e"]
+        assert command[:3] == [sys.executable, "-m", "pl_e2e_test"]
         assert command[3:11] == [
             "--color",
             "never",
@@ -459,7 +459,7 @@ def test_real_shards_match_serial_replay(
         [
             sys.executable,
             "-m",
-            "prairielearn_e2e",
+            "pl_e2e_test",
             "run",
             *arguments,
             "--",

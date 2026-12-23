@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from prairielearn_e2e.reporting import (
+from pl_e2e_test.reporting import (
     REPORT_SCHEMA_VERSION,
     ReportError,
     ShardReportRecorder,
@@ -16,9 +16,9 @@ from prairielearn_e2e.reporting import (
     merge_reports,
     write_empty_shard_report,
 )
-from prairielearn_e2e.runtime import PrairieLearnIdentity
-from prairielearn_e2e.sharding import Shard
-from prairielearn_e2e.ui import CliContext
+from pl_e2e_test.runtime import PrairieLearnIdentity
+from pl_e2e_test.sharding import Shard
+from pl_e2e_test.ui import CliContext
 
 TEST_IDENTITY = PrairieLearnIdentity(
     "https://example.test/PrairieLearn.git", "exact", "a" * 40
@@ -292,7 +292,7 @@ def test_merge_reports_preserves_source_pointer_and_canonical_junit_name(
     tmp_path: Path,
 ) -> None:
     nodeid = (
-        ".venv/lib/python3.13/site-packages/prairielearn_e2e/question_tests.py::"
+        ".venv/lib/python3.13/site-packages/pl_e2e_test/question_tests.py::"
         "test_question_grade[chapter/example[seed=1472634929]]"
     )
     source_location: dict[str, object] = {

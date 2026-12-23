@@ -13,10 +13,10 @@ from typing import cast
 
 import pytest
 
-from prairielearn_e2e import cli
-from prairielearn_e2e.parallel import _shard_progress
-from prairielearn_e2e.reporting import NativeReporter
-from prairielearn_e2e.ui import CliContext, ColorChoice, make_console
+from pl_e2e_test import cli
+from pl_e2e_test.parallel import _shard_progress
+from pl_e2e_test.reporting import NativeReporter
+from pl_e2e_test.ui import CliContext, ColorChoice, make_console
 
 type Demo = Callable[[ColorChoice], int]
 _CASE_IDS = count()

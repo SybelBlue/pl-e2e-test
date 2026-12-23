@@ -9,15 +9,15 @@ from urllib.parse import quote
 import lxml.html
 import pytest
 
-from prairielearn_e2e import PrairieLearnBackend, QuestionHarness
-from prairielearn_e2e.contract import Phase
-from prairielearn_e2e.errors import FileReferenceError, HarnessError
-from prairielearn_e2e.file_references import (
+from pl_e2e_test import PrairieLearnBackend, QuestionHarness
+from pl_e2e_test.contract import Phase
+from pl_e2e_test.errors import FileReferenceError, HarnessError
+from pl_e2e_test.file_references import (
     generated_filename,
     rendered_generated_filenames,
     rendered_static_files,
 )
-from prairielearn_e2e.harness import ReferencePrerequisiteError
+from pl_e2e_test.harness import ReferencePrerequisiteError
 
 
 def _core(name: str) -> dict[str, str]:

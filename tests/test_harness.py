@@ -8,10 +8,10 @@ import numpy as np
 import pytest
 from prairielearn.internal.traverse import traverse_and_replace
 
-from prairielearn_e2e import HarnessConfig, PrairieLearnBackend, QuestionHarness
-from prairielearn_e2e.contract import Phase, validate_serializable
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.harness import _associated_answer_name
+from pl_e2e_test import HarnessConfig, PrairieLearnBackend, QuestionHarness
+from pl_e2e_test.contract import Phase, validate_serializable
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.harness import _associated_answer_name
 
 
 class RecordingBackend:

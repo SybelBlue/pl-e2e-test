@@ -224,7 +224,7 @@ def run_parallel(
     child_invocation = [
         sys.executable,
         "-m",
-        "prairielearn_e2e",
+        "pl_e2e_test",
         "--color",
         "never",
         "-qq",

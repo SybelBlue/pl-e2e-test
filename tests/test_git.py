@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e._git import _GitFetchError, _SubprocessGitBackend
+from pl_e2e_test._git import _GitFetchError, _SubprocessGitBackend
 
 
 def git(repository: Path, *arguments: str) -> str:

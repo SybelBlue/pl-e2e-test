@@ -6,9 +6,9 @@ from pathlib import Path
 import pytest
 from rich.console import Console
 
-from prairielearn_e2e import cli, instances, repository
-from prairielearn_e2e.config import HarnessConfig
-from prairielearn_e2e.repository import (
+from pl_e2e_test import cli, instances, repository
+from pl_e2e_test.config import HarnessConfig
+from pl_e2e_test.repository import (
     CachedPrairieLearnRepository,
     PrairieLearnSource,
 )

@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.metadata import load_json, validate_question_metadata
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.metadata import load_json, validate_question_metadata
 
 
 @pytest.mark.parametrize("invalid", ["{", '{"value": NaN}', "[] trailing"])

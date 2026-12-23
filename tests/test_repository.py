@@ -9,9 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import backend, repository
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.repository import PrairieLearnSource
+from pl_e2e_test import backend, repository
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.repository import PrairieLearnSource
 
 from .stub_git import _StubGitBackend
 

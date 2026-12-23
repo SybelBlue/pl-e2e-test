@@ -34,7 +34,7 @@ Issues = "https://github.com/PrairieLearn/pl-e2e-test/issues"
 Repository = "https://github.com/PrairieLearn/pl-e2e-test"
 
 [project.scripts]
-pl-e2e-test = "prairielearn_e2e.cli:main"
+pl-e2e-test = "pl_e2e_test.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -50,7 +50,7 @@ markers = [
 ]
 
 [tool.pyright]
-include = ["src/prairielearn_e2e", "tests"]
+include = ["src/pl_e2e_test", "tests"]
 
 [tool.uv]
 required-version = ">=0.9.0"

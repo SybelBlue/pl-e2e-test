@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import fuzz
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.runtime import (
+from pl_e2e_test import fuzz
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.runtime import (
     PrairieLearnIdentity,
     RuntimeContext,
     RuntimeOptions,

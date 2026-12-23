@@ -1,4 +1,4 @@
-"""Shared terminal presentation for the :mod:`prairielearn_e2e` CLI."""
+"""Shared terminal presentation for the :mod:`pl_e2e_test` CLI."""
 
 from __future__ import annotations
 

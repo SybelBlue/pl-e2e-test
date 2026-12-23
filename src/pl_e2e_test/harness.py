@@ -329,7 +329,7 @@ class QuestionHarness:
             "correct_answer_shown": False,
             "num_valid_submissions": 0,
             "test_type": "correct",
-            "filename": "__prairielearn_e2e_sentinel__",
+            "filename": "__pl_e2e_test_sentinel__",
         }
         result: dict[str, Any] = {}
         for name in fields:
@@ -883,7 +883,7 @@ class QuestionHarness:
                         source,
                         graded_base,
                         server,
-                        "__prairielearn_e2e_sentinel__",
+                        "__pl_e2e_test_sentinel__",
                         seed=seed,
                         submission=submission,
                     )

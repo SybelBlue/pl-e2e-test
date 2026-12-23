@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e import (
+from pl_e2e_test import (
     cli,
     fuzz,
     instances,
@@ -17,7 +17,7 @@ from prairielearn_e2e import (
     reporting,
     runner,
 )
-from prairielearn_e2e.ui import make_console
+from pl_e2e_test.ui import make_console
 
 
 def test_bare_invocation_prints_help(

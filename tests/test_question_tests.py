@@ -7,17 +7,17 @@ from typing import Any, cast
 
 import pytest
 
-from prairielearn_e2e.config import DEFAULT_CONFIG
-from prairielearn_e2e.contract import Phase
-from prairielearn_e2e.discovery import QuestionCase
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.expected_errors import ExpectedErrorAudit
-from prairielearn_e2e.question_tests import _run_check
-from prairielearn_e2e.question_tests import test_question_grade as run_question_grade
-from prairielearn_e2e.question_tests import (
+from pl_e2e_test.config import DEFAULT_CONFIG
+from pl_e2e_test.contract import Phase
+from pl_e2e_test.discovery import QuestionCase
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.expected_errors import ExpectedErrorAudit
+from pl_e2e_test.question_tests import _run_check
+from pl_e2e_test.question_tests import test_question_grade as run_question_grade
+from pl_e2e_test.question_tests import (
     test_question_references as run_question_references,
 )
-from prairielearn_e2e.reporting import MANUAL_OUTCOME_SUBTYPE, OUTCOME_SUBTYPE_ATTR
+from pl_e2e_test.reporting import MANUAL_OUTCOME_SUBTYPE, OUTCOME_SUBTYPE_ATTR
 
 
 class FakeRequest:
@@ -156,7 +156,7 @@ def test_passing_seed_remains_passed_but_requires_audit(tmp_path: Path) -> None:
 def test_type_only_rule_matches_any_exception_message(tmp_path: Path) -> None:
     question = _question(
         tmp_path,
-        [_rule(exception_type="prairielearn_e2e.errors.HarnessError", match=None)],
+        [_rule(exception_type="pl_e2e_test.errors.HarnessError", match=None)],
     )
     audit = ExpectedErrorAudit()
 
@@ -308,7 +308,7 @@ def test_references_does_not_inherit_error_rules_for_reference_failures(
                 "expected_errors": {
                     "prepare": [
                         _rule(
-                            exception_type="prairielearn_e2e.errors.HarnessError",
+                            exception_type="pl_e2e_test.errors.HarnessError",
                             match=None,
                         )
                     ]

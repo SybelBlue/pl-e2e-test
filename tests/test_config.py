@@ -3,10 +3,10 @@ from typing import cast
 
 import pytest
 
-from prairielearn_e2e import load_config, pytest_plugin
-from prairielearn_e2e.config import DEFAULT_CONFIG, set_prairielearn_version
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.html_checks import (
+from pl_e2e_test import load_config, pytest_plugin
+from pl_e2e_test.config import DEFAULT_CONFIG, set_prairielearn_version
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.html_checks import (
     non_gradable_answer_names,
     validate_declared_answers,
 )

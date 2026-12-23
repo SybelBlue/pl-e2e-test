@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from prairielearn_e2e.errors import HarnessError
-from prairielearn_e2e.harness import _assert_full_credit
-from prairielearn_e2e.server import ServerModule
+from pl_e2e_test.errors import HarnessError
+from pl_e2e_test.harness import _assert_full_credit
+from pl_e2e_test.server import ServerModule
 
 from .test_contract import valid_data
 

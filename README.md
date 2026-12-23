@@ -5,8 +5,12 @@ generate, prepare, render, parse, grade, test, and file phases. It was extracted
 from the `pl-oer-lv102` course so that courses can install one uv-managed tool
 instead of copying the harness and its support scripts.
 
-The package installs the reusable `prairielearn_e2e` Python API and a single
+The package installs the reusable `pl_e2e_test` Python API and a single
 `pl-e2e-test` command:
+
+Python callers upgrading from earlier releases should change imports from
+`prairielearn_e2e` to `pl_e2e_test`. The distribution name and command stay
+`pl-e2e-test`.
 
 - `pl-e2e-test run` runs the installed lifecycle pytest suite.
 - `pl-e2e-test diff` fuzzes questions selected from a Git diff.
@@ -133,7 +137,7 @@ Choose the course with the working directory, or `course_root` in the Python API
 The same orchestration is available to Python callers:
 
 ```python
-from prairielearn_e2e import run_parallel
+from pl_e2e_test import run_parallel
 
 status = run_parallel(
     ["--question-path", "questions", "--fuzz-seeds"],
@@ -550,10 +554,10 @@ still verify that every matrix job completed.
 
 ## Python API
 
-The original API remains available:
+The lower-level API remains available:
 
 ```python
-from prairielearn_e2e import PrairieLearnBackend, QuestionCase, QuestionHarness
+from pl_e2e_test import PrairieLearnBackend, QuestionCase, QuestionHarness
 ```
 
 `QuestionHarness.run_generate`, `run_prepare`, `run_render`, and `run_grade` execute
@@ -562,7 +566,7 @@ the complete grade path.
 
 Pass `config=load_config(course_root=course_root)` to `QuestionHarness` to load the
 course's TOML settings, or `config=load_config("settings.toml")` for an explicit file.
-`load_config` and `HarnessConfig` are exported from `prairielearn_e2e`. Omitting
+`load_config` and `HarnessConfig` are exported from `pl_e2e_test`. Omitting
 `config` uses the built-in defaults.
 
 The command-line runner and high-level `run_parallel` API perform version resolution

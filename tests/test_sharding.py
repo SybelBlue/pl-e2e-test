@@ -5,8 +5,8 @@ from typing import Any, cast
 
 import pytest
 
-from prairielearn_e2e import pytest_plugin
-from prairielearn_e2e.sharding import Shard, parse_shard, selected_group_keys
+from pl_e2e_test import pytest_plugin
+from pl_e2e_test.sharding import Shard, parse_shard, selected_group_keys
 
 
 @pytest.mark.parametrize(

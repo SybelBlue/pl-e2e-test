@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 
 PROJECT_NAME = "pl-e2e-test"
-IMPORT_NAME = "prairielearn_e2e"
+IMPORT_NAME = "pl_e2e_test"
 
 
 def project_version() -> str:
@@ -100,7 +100,7 @@ def smoke(artifact: Path, version: str) -> None:
                 for entry_point in distribution.entry_points
                 if entry_point.group == "console_scripts"
             }
-            expected_cli = "prairielearn_e2e.cli:main"
+            expected_cli = "pl_e2e_test.cli:main"
             if console_scripts.get("pl-e2e-test") != expected_cli:
                 raise RuntimeError(f"{artifact}: missing pl-e2e-test console script")
         finally:
