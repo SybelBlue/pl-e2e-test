@@ -11,100 +11,61 @@ from prairielearn_e2e import PrairieLearnBackend, QuestionHarness
 from prairielearn_e2e.contract import Phase
 from prairielearn_e2e.errors import FileReferenceError, HarnessError
 from prairielearn_e2e.file_references import (
-    collect_file_references,
-    is_owned_child_tag,
-    rendered_dynamic_filenames,
+    generated_filename,
+    introduced_file_urls,
+    introduced_generated_filenames,
+    introduced_static_files,
 )
+from prairielearn_e2e.harness import ReferencePrerequisiteError
 
 
 def _core(name: str) -> dict[str, str]:
     return {"type": "core", "name": name}
 
 
-def test_builtin_static_path_rules_and_output_names(tmp_path: Path) -> None:
-    question = tmp_path / "questions/example"
+def test_rendered_urls_follow_the_selected_runtime(tmp_path: Path) -> None:
     options = {
-        "question_path": str(question),
-        "client_files_question_path": str(question / "clientFilesQuestion"),
+        "client_files_question_dynamic_url": "/generatedFilesQuestion",
+        "client_files_question_url": "/clientFilesQuestion",
+        "client_files_question_path": str(tmp_path / "clientFilesQuestion"),
+        "client_files_course_url": "/clientFilesCourse",
         "client_files_course_path": str(tmp_path / "clientFilesCourse"),
-        "server_files_course_path": str(tmp_path / "serverFilesCourse"),
-        "course_extensions_path": str(tmp_path / "elementExtensions"),
     }
-    names = (
-        "pl-figure",
-        "pl-file-download",
-        "pl-code",
-        "pl-graph",
-        "pl-file-editor",
-        "pl-rich-text-editor",
-        "pl-excalidraw",
-        "pl-xss-safe",
-        "pl-template",
-        "pl-prairiedraw-figure",
+    expanded = (
+        '<img src="/generatedFilesQuestion/literal.png">'
+        '<img src="/clientFilesQuestion/literal.png">'
     )
-    elements = {name: _core(name) for name in names}
-    elements["pl_figure"] = elements["pl-figure"]
-    html = (
-        '<pl_figure file-name="diagram.png"/>'
-        '<pl-file-download file-name="data.csv" directory="clientFilesCourse"/>'
-        '<pl-code source-file-name="source.py"/>'
-        '<pl-graph source-file-name="graph.dot" directory="serverFilesCourse"/>'
-        '<pl-file-editor file-name="answer.py" source-file-name="starter.py"/>'
-        '<pl-rich-text-editor file-name="essay.html" source-file-name="seed.html"/>'
-        '<pl-excalidraw source-file-name="drawing.json" directory="clientFilesQuestion"/>'
-        '<pl-xss-safe source-file-name="text.html"/>'
-        '<pl-template file-name="question.mustache" directory="question">'
-        '<pl-variable name="x" file-name="value.txt" directory="serverFilesCourse"/>'
-        "</pl-template>"
-        '<pl-prairiedraw-figure script-name="drawing.js"/>'
+    rendered = (
+        expanded
+        + '<img src="/generatedFilesQuestion/plot%20one.png">'
+        + '<img src="/clientFilesQuestion/diagram.png">'
+        + '<a href="/clientFilesCourse/data.csv?download=1">Download</a>'
     )
 
-    references = collect_file_references(html, "question", elements, options)
-
-    assert {(ref.tag, ref.attribute, ref.path) for ref in references} == {
-        ("pl_figure", "file-name", question / "clientFilesQuestion/diagram.png"),
-        ("pl-file-download", "file-name", tmp_path / "clientFilesCourse/data.csv"),
-        ("pl-code", "source-file-name", question / "source.py"),
-        ("pl-graph", "source-file-name", tmp_path / "serverFilesCourse/graph.dot"),
-        ("pl-file-editor", "source-file-name", question / "starter.py"),
-        ("pl-rich-text-editor", "source-file-name", question / "seed.html"),
+    assert introduced_file_urls(expanded, rendered) == (
+        "/generatedFilesQuestion/plot%20one.png",
+        "/clientFilesQuestion/diagram.png",
+        "/clientFilesCourse/data.csv?download=1",
+    )
+    assert introduced_generated_filenames(expanded, rendered, options) == (
+        "plot one.png",
+    )
+    assert {
+        (ref.url, ref.path)
+        for ref in introduced_static_files(expanded, rendered, options)
+    } == {
         (
-            "pl-excalidraw",
-            "source-file-name",
-            question / "clientFilesQuestion/drawing.json",
+            "/clientFilesQuestion/diagram.png",
+            tmp_path / "clientFilesQuestion/diagram.png",
         ),
-        ("pl-xss-safe", "source-file-name", question / "text.html"),
-        ("pl-template", "file-name", question / "question.mustache"),
-        ("pl-variable", "file-name", tmp_path / "serverFilesCourse/value.txt"),
-        ("pl-prairiedraw-figure", "script-name", question / "drawing.js"),
+        (
+            "/clientFilesCourse/data.csv?download=1",
+            tmp_path / "clientFilesCourse/data.csv",
+        ),
     }
 
 
-def test_core_child_tags_require_owning_element() -> None:
-    elements = {
-        "pl-template": _core("pl-template"),
-        "pl-multiple-choice": _core("pl-multiple-choice"),
-    }
-    nodes = lxml.html.fragments_fromstring(
-        '<pl-template><pl-variable name="x"/></pl-template>'
-        '<pl-multiple-choice><pl-answer correct="true"/></pl-multiple-choice>'
-        "<pl-answer/><pl-template><pl-typo/></pl-template>"
-    )
-    children = [
-        node
-        for root in nodes
-        for node in root.iter()
-        if node.tag in {"pl-variable", "pl-answer", "pl-typo"}
-    ]
-    assert [is_owned_child_tag(child, elements) for child in children] == [
-        True,
-        True,
-        False,
-        False,
-    ]
-
-
-def test_rendered_dynamic_urls_decode_names_and_ignore_static_urls() -> None:
+def test_rendered_dynamic_urls_decode_names_and_ignore_malformed_urls() -> None:
     html = (
         '<img src="/generatedFilesQuestion/space%20name.png?x=1">'
         '<a href="/generatedFilesQuestion/submission/2/chart.svg"></a>'
@@ -113,73 +74,26 @@ def test_rendered_dynamic_urls_decode_names_and_ignore_static_urls() -> None:
         '<a href="//[a"></a>'
         '<a href="http://[your-server]/generatedFilesQuestion/bad.png"></a>'
     )
-    assert rendered_dynamic_filenames(html) == {"space name.png", "chart.svg"}
-
-
-def test_legacy_attribute_aliases_use_hyphenated_precedence(tmp_path: Path) -> None:
-    question = tmp_path / "question"
-    options = {
-        "question_path": str(question),
-        "client_files_question_path": str(question / "clientFilesQuestion"),
-    }
-    elements = {
-        "pl_figure": _core("pl-figure"),
-        "pl-code": _core("pl-code"),
-        "pl-template": _core("pl-template"),
-        "pl-prairiedraw-figure": _core("pl-prairiedraw-figure"),
-    }
-    references = collect_file_references(
-        '<pl_figure file_name="diagram.png"/>'
-        '<pl-code source_file_name="missing.py"/>'
-        '<pl-template file_name="legacy.mustache" directory="question"/>'
-        '<pl-prairiedraw-figure script_name="drawing.js"/>'
-        '<pl-code source-file-name="preferred.py" source_file_name="ignored.py"/>',
-        "question",
-        elements,
-        options,
-    )
-    assert [(ref.attribute, ref.filename) for ref in references] == [
-        ("file-name", "diagram.png"),
-        ("source-file-name", "missing.py"),
-        ("file-name", "legacy.mustache"),
-        ("script-name", "drawing.js"),
-        ("source-file-name", "preferred.py"),
-    ]
-
-
-def test_file_references_obey_panel_visibility(tmp_path: Path) -> None:
-    elements = {
-        name: _core(name)
-        for name in (
-            "pl-code",
-            "pl-question-panel",
-            "pl-answer-panel",
-            "pl-submission-panel",
-            "pl-hide-in-panel",
+    assert set(
+        introduced_generated_filenames(
+            "", html, {"client_files_question_dynamic_url": "/generatedFilesQuestion"}
         )
-    }
-    html = (
-        '<pl-question-panel><pl-code source-file-name="question.py"/>'
-        "</pl-question-panel>"
-        '<pl-answer-panel><pl-code source-file-name="answer.py"/></pl-answer-panel>'
-        '<pl-submission-panel><pl-code source-file-name="submission.py"/>'
-        "</pl-submission-panel>"
-        '<pl-hide-in-panel question="true"><pl-code source-file-name="hidden.py"/>'
-        "</pl-hide-in-panel>"
+    ) == {"space name.png", "submission/2/chart.svg"}
+    assert (
+        generated_filename("/generatedFilesQuestion/", "/generatedFilesQuestion") == ""
     )
-    options = {"question_path": str(tmp_path)}
-    assert [
-        ref.filename
-        for ref in collect_file_references(html, "question", elements, options)
-    ] == ["question.py"]
-    assert [
-        ref.filename
-        for ref in collect_file_references(html, "answer", elements, options)
-    ] == ["answer.py", "hidden.py"]
-    assert [
-        ref.filename
-        for ref in collect_file_references(html, "submission", elements, options)
-    ] == ["submission.py", "hidden.py"]
+    assert (
+        generated_filename("/generatedFilesQuestion", "/generatedFilesQuestion") == ""
+    )
+
+
+def test_literal_generated_url_is_excluded_even_when_rendered_twice() -> None:
+    options = {"client_files_question_dynamic_url": "/generatedFilesQuestion"}
+    expanded = '<img src="/generatedFilesQuestion/literal.png">'
+    rendered = expanded + expanded
+    assert introduced_generated_filenames(expanded, rendered, options) == (
+        "literal.png",
+    )
 
 
 class FileBackend:
@@ -209,7 +123,12 @@ class FileBackend:
             if isinstance(root, str):
                 continue
             for node in root.iter():
-                if node.tag not in {"pl-figure", "pl_figure", "pl-file-download"}:
+                if node.tag not in {
+                    "pl-figure",
+                    "pl_figure",
+                    "pl-file-download",
+                    "pl-code",
+                }:
                     continue
                 parent = node.getparent()
                 hidden = False
@@ -223,8 +142,27 @@ class FileBackend:
                     parent = parent.getparent()
                 if hidden:
                     continue
+                if node.tag == "pl-code":
+                    source_name = (
+                        node.get("source-file-name")
+                        if "source-file-name" in node.attrib
+                        else node.get("source_file_name")
+                    )
+                    if source_name:
+                        source_path = (
+                            Path(data["options"]["question_path"]) / source_name
+                        )
+                        if not source_path.is_file():
+                            raise FileNotFoundError(source_path)
+                    continue
                 filename = node.get("file-name") or node.get("file_name") or ""
-                url = f"/generatedFilesQuestion/{quote(filename)}"
+                directory = node.get("directory", "clientFilesQuestion")
+                prefix = (
+                    "/generatedFilesQuestion"
+                    if node.get("type") == "dynamic"
+                    else f"/{directory}"
+                )
+                url = f"{prefix}/{quote(filename)}"
                 rendered.append(
                     f'<img src="{url}">'
                     if node.tag in {"pl-figure", "pl_figure"}
@@ -262,6 +200,81 @@ def _harness(
         ),
         selected,
     )
+
+
+def _harness_with_core_controller(
+    tmp_path: Path, html: str, name: str, controller: str
+) -> QuestionHarness:
+    question_harness, _ = _harness(tmp_path, html, "")
+    elements = tmp_path / "core-elements"
+    element = elements / name
+    element.mkdir(parents=True)
+    (element / "info.json").write_text(
+        '{"controller":"controller.py"}', encoding="utf-8"
+    )
+    (element / "controller.py").write_text(controller, encoding="utf-8")
+    backend = PrairieLearnBackend(
+        course_root=tmp_path, core_elements_path=elements, commit="test"
+    )
+    return QuestionHarness(
+        question_harness.question.directory, backend, course_root=tmp_path
+    )
+
+
+def test_child_tag_follows_selected_controller(tmp_path: Path) -> None:
+    markup = "<pl-multiple-choice><pl-answer>choice</pl-answer></pl-multiple-choice>"
+    newer = _harness_with_core_controller(
+        tmp_path / "newer",
+        markup,
+        "pl-multiple-choice",
+        "def render(element_html, data):\n    return '<span>choice</span>'\n",
+    )
+    newer.run_references(0)
+    older = _harness_with_core_controller(
+        tmp_path / "older",
+        markup,
+        "pl-multiple-choice",
+        "def render(element_html, data):\n    return '<pl-answer>choice</pl-answer>'\n",
+    )
+    with pytest.raises(HarnessError, match="<pl-answer>"):
+        older.run_references(0)
+
+
+def test_new_core_generated_url_requires_file_data(tmp_path: Path) -> None:
+    harness = _harness_with_core_controller(
+        tmp_path,
+        "<pl-new-output/>",
+        "pl-new-output",
+        "def render(element_html, data):\n"
+        "    return '<img src=\"/generatedFilesQuestion/new.png\">'\n",
+    )
+    with pytest.raises(FileReferenceError, match="new.png"):
+        harness.run_references(3)
+
+
+def test_selected_controller_owns_changed_static_attribute(tmp_path: Path) -> None:
+    markup = '<pl-versioned asset="asset.txt"/>'
+    older = _harness_with_core_controller(
+        tmp_path / "older",
+        markup,
+        "pl-versioned",
+        "def render(element_html, data):\n    return '<span>versioned</span>'\n",
+    )
+    older.run_references(1)
+    newer = _harness_with_core_controller(
+        tmp_path / "newer",
+        markup,
+        "pl-versioned",
+        "from pathlib import Path\n"
+        "import lxml.html\n"
+        "def render(element_html, data):\n"
+        "    node = lxml.html.fragment_fromstring(element_html)\n"
+        "    path = Path(data['options']['server_files_course_path']) / node.get('asset')\n"
+        "    path.read_text()\n"
+        "    return '<span>versioned</span>'\n",
+    )
+    with pytest.raises(ReferencePrerequisiteError, match="asset.txt"):
+        newer.run_references(1)
 
 
 def test_static_files_are_checked_per_seed(tmp_path: Path) -> None:
@@ -331,9 +344,90 @@ def test_legacy_file_attributes_are_checked_in_harness(tmp_path: Path) -> None:
     image = harness.question.directory / "clientFilesQuestion/diagram.png"
     image.parent.mkdir()
     image.write_bytes(b"image")
-    with pytest.raises(HarnessError, match="missing.py") as error:
+    with pytest.raises(ReferencePrerequisiteError, match="missing.py") as error:
         harness.run_references(0)
-    assert "diagram.png" not in str(error.value)
+    assert isinstance(error.value.cause, FileNotFoundError)
+    assert "question panel render" in " ".join(error.value.cause.__notes__)
+
+
+def test_runtime_source_failure_reports_seed_and_panel(tmp_path: Path) -> None:
+    class SourceBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                raise ValueError("Unknown file path")
+            return super().process(phase, html, data)
+
+    harness, backend = _harness(
+        tmp_path,
+        '<pl-code source-file-name="missing.py"/>',
+        "",
+        SourceBackend(),
+    )
+    with pytest.raises(ReferencePrerequisiteError, match="Unknown file path") as error:
+        harness.run_references(2)
+    assert "seed 2" in " ".join(error.value.cause.__notes__)
+    assert "question panel render" in " ".join(error.value.cause.__notes__)
+    assert backend.phases == ["prepare"]
+
+
+def test_dynamic_file_inside_template_is_checked(tmp_path: Path) -> None:
+    class TemplateBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                return '<img src="/generatedFilesQuestion/plot.png">', set()
+            return super().process(phase, html, data)
+
+    backend = TemplateBackend()
+    backend.elements["pl-template"] = _core("pl-template")
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-template file-name="plot.html" directory="question"/>',
+        "",
+        backend,
+    )
+    (harness.question.directory / "plot.html").write_text(
+        '<pl-figure type="dynamic" file-name="plot.png"/>', encoding="utf-8"
+    )
+    with pytest.raises(FileReferenceError, match="plot.png"):
+        harness.run_references(0)
+
+
+def test_submission_dynamic_file_inside_template_is_checked(tmp_path: Path) -> None:
+    class TemplateBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                if data["panel"] == "submission":
+                    return (
+                        '<img src="/generatedFilesQuestion/submission/plot.png">',
+                        set(),
+                    )
+                return "", set()
+            return super().process(phase, html, data)
+
+    backend = TemplateBackend()
+    backend.elements["pl-template"] = _core("pl-template")
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-submission-panel><pl-template file-name="plot.html" '
+        'directory="question"/></pl-submission-panel>',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n",
+        backend,
+    )
+    (harness.question.directory / "plot.html").write_text(
+        '<pl-figure type="dynamic" file-name="submission/plot.png"/>',
+        encoding="utf-8",
+    )
+    harness.run_references(0)
+    with pytest.raises(FileReferenceError, match="submission/plot.png"):
+        harness.run_grade(0)
 
 
 def test_legacy_dynamic_figure_filename_is_requested(tmp_path: Path) -> None:
@@ -393,7 +487,17 @@ def test_dynamic_figure_requires_a_filename(tmp_path: Path) -> None:
         '<pl-figure type="dynamic" file-name=""/>',
         "def file(data):\n    return b'image'\n",
     )
-    with pytest.raises(HarnessError, match="filename is empty"):
+    with pytest.raises(HarnessError, match="empty filename"):
+        harness.run_references(0)
+
+
+def test_dynamic_filename_keeps_variant_prefix(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-figure type="dynamic" file-name="variant/plot.png"/>',
+        "",
+    )
+    with pytest.raises(FileReferenceError, match="variant/plot.png"):
         harness.run_references(0)
 
 
@@ -467,7 +571,7 @@ def test_submission_source_file_is_checked_with_graded_answers(tmp_path: Path) -
         "    data['partial_scores']['source'] = {'score': 1}\n",
     )
     harness.run_references(2)
-    with pytest.raises(HarnessError, match="graded.py"):
+    with pytest.raises(FileNotFoundError, match="graded.py"):
         harness.run_grade(2)
     (harness.question.directory / "graded.py").write_text("print(1)", encoding="utf-8")
     harness.run_grade(2)
@@ -548,6 +652,29 @@ def test_malformed_link_does_not_fail_grade_without_dynamic_files(
     harness.run_grade(0)
 
 
+def test_literal_generated_url_does_not_require_file_data(tmp_path: Path) -> None:
+    class UrlBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                return html, set()
+            return super().process(phase, html, data)
+
+    harness, _ = _harness(
+        tmp_path,
+        '<img src="/generatedFilesQuestion/my%20plot.png">',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n"
+        "    raise RuntimeError('file hook failed')\n",
+        UrlBackend(),
+    )
+    with pytest.warns(UserWarning, match="unreferenced file\\(data\\) probe failed"):
+        harness.run_grade(0)
+
+
 def test_submission_file_requires_data_after_grading(tmp_path: Path) -> None:
     harness, _ = _harness(
         tmp_path,
@@ -562,11 +689,12 @@ def test_submission_file_requires_data_after_grading(tmp_path: Path) -> None:
         harness.run_grade(0)
 
 
-def test_course_element_override_is_not_checked_as_core(tmp_path: Path) -> None:
+def test_course_element_rendered_static_url_is_checked(tmp_path: Path) -> None:
     harness, backend = _harness(
         tmp_path,
         '<pl-figure file-name="missing.png"/>',
         "",
     )
     backend.elements["pl-figure"] = {"type": "course", "name": "pl-figure"}
-    harness.run_references(0)
+    with pytest.raises(HarnessError, match="missing.png"):
+        harness.run_references(0)

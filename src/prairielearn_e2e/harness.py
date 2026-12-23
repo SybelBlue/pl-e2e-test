@@ -20,9 +20,8 @@ from .contract import PHASE_FIELDS, Phase
 from .discovery import QuestionCase
 from .errors import FileReferenceError, HarnessError, UnsupportedQuestion
 from .file_references import (
-    collect_file_references,
-    is_owned_child_tag,
-    rendered_dynamic_filenames,
+    introduced_generated_filenames,
+    introduced_static_files,
 )
 from .html_checks import non_gradable_answer_names, validate_declared_answers
 from .metadata import default_preferences, validate_question_metadata
@@ -397,15 +396,20 @@ class QuestionHarness:
         *,
         seed: int,
         show_correct: bool,
-    ) -> dict[str, str]:
+    ) -> tuple[dict[str, str], dict[str, str]]:
         panels = ("question", "answer") if show_correct else ("question",)
         contexts: dict[str, str] = {}
-        rendered_contexts: dict[str, str] = {}
         for panel in panels:
             contexts[panel] = self._template(
                 source,
-                self._render_data(base, panel=panel, show_correct=show_correct),
+                self._render_data(
+                    base,
+                    panel=panel,
+                    show_correct=show_correct,
+                ),
             )
+        rendered_contexts: dict[str, str] = {}
+        for panel in panels:
             try:
                 rendered_contexts[panel] = self._render(
                     source,
@@ -415,9 +419,14 @@ class QuestionHarness:
                     show_correct=show_correct,
                 )
             except Exception as exc:
+                exc.add_note(
+                    f"{self.question.directory / 'question.html'}: seed {seed}, "
+                    f"{panel} panel render"
+                )
                 raise ReferencePrerequisiteError("render", exc) from exc
+        self._check_static_files(contexts, rendered_contexts, base, seed)
         self._check_rendered_references(rendered_contexts, seed)
-        return contexts
+        return contexts, rendered_contexts
 
     def _check_rendered_references(self, contexts: dict[str, str], seed: int) -> None:
         allowed = {
@@ -437,7 +446,6 @@ class QuestionHarness:
                         and tag not in _STANDARD_HYPHENATED_TAGS
                         and tag not in self.backend.elements
                         and tag not in allowed
-                        and not is_owned_child_tag(element, self.backend.elements)
                     ):
                         missing.setdefault(tag, set()).add(context)
         if missing:
@@ -450,48 +458,38 @@ class QuestionHarness:
                 f"{self.question.directory / 'question.html'}: seed {seed} "
                 f"references unregistered elements: {details}"
             )
+
     def _check_static_files(
-        self, contexts: dict[str, str], base: dict[str, Any], seed: int
+        self,
+        contexts: dict[str, str],
+        rendered_contexts: dict[str, str],
+        base: dict[str, Any],
+        seed: int,
     ) -> None:
-        missing: dict[tuple[str, str, str, Path | None], set[str]] = {}
+        missing: dict[tuple[str, Path], set[str]] = {}
         for context, html in contexts.items():
-            try:
-                references = collect_file_references(
-                    html, context, self.backend.elements, base["options"]
-                )
-            except ValueError as exc:
-                raise HarnessError(
-                    f"{self.question.directory / 'question.html'}: seed {seed}, "
-                    f"{context}: {exc}"
-                ) from exc
-            for reference in references:
-                if reference.dynamic and reference.filename:
-                    continue
-                if reference.path is not None and reference.path.is_file():
-                    continue
-                key = (
-                    reference.tag,
-                    reference.attribute,
-                    reference.filename,
-                    reference.path,
-                )
-                missing.setdefault(key, set()).add(context)
+            for reference in introduced_static_files(
+                html, rendered_contexts[context], base["options"]
+            ):
+                if not reference.path.is_file():
+                    missing.setdefault((reference.url, reference.path), set()).add(
+                        context
+                    )
         if not missing:
             return
         details = []
-        for (tag, attribute, filename, path), panels in sorted(
+        for (url, path), panels in sorted(
             missing.items(), key=lambda item: tuple(str(part) for part in item[0])
         ):
-            location = f"expected {path}" if path is not None else "filename is empty"
             seen_in = ", ".join(
                 context
-                for context in ("prepare", "question", "answer", "submission")
+                for context in ("question", "answer", "submission")
                 if context in panels
             )
-            details.append(f"<{tag}> {attribute}={filename!r} ({seen_in}; {location})")
+            details.append(f"{url!r} ({seen_in}; expected {path})")
         raise HarnessError(
             f"{self.question.directory / 'question.html'}: seed {seed} "
-            "references missing built-in files: " + "; ".join(details)
+            "references missing rendered static files: " + "; ".join(details)
         )
 
     def _request_file(
@@ -535,6 +533,7 @@ class QuestionHarness:
         self,
         source: str,
         contexts: dict[str, str],
+        rendered_contexts: dict[str, str],
         base: dict[str, Any],
         server: ServerModule,
         *,
@@ -544,18 +543,14 @@ class QuestionHarness:
         requested: dict[str, set[str]] = {}
         panels = ("question", "answer") if show_correct else ("question",)
         for panel in panels:
-            references = collect_file_references(
-                contexts[panel], panel, self.backend.elements, base["options"]
-            )
-            candidates = {
-                ref.filename for ref in references if ref.dynamic and ref.filename
-            }
-            if not candidates:
-                continue
-            rendered = self._render(
-                source, base, server, panel=panel, show_correct=show_correct
-            )
-            for filename in candidates & rendered_dynamic_filenames(rendered):
+            for filename in introduced_generated_filenames(
+                contexts[panel], rendered_contexts[panel], base["options"]
+            ):
+                if not filename:
+                    raise HarnessError(
+                        f"{self.question.directory / 'question.html'}: seed {seed}, "
+                        f"{panel} panel generated file URL has an empty filename"
+                    )
                 requested.setdefault(filename, set()).add(panel)
         for filename, file_panels in sorted(requested.items()):
             self._request_file(
@@ -582,16 +577,16 @@ class QuestionHarness:
         state = self._render_data(
             base, panel="submission", show_correct=show_correct, submission=submission
         )
-        references = collect_file_references(
-            self._template(source, state),
-            "submission",
-            self.backend.elements,
-            base["options"],
+        filenames = set(
+            introduced_generated_filenames(
+                self._template(source, state), rendered, base["options"]
+            )
         )
-        candidates = {
-            ref.filename for ref in references if ref.dynamic and ref.filename
-        }
-        filenames = candidates & rendered_dynamic_filenames(rendered)
+        if "" in filenames:
+            raise HarnessError(
+                f"{self.question.directory / 'question.html'}: seed {seed}, "
+                "submission panel generated file URL has an empty filename"
+            )
         for filename in sorted(filenames):
             self._request_file(
                 source,
@@ -616,11 +611,6 @@ class QuestionHarness:
                 filename = pl.get_string_attrib(element, "file-name", None)
                 if filename:
                     result.add(filename)
-            for element in fragment.xpath("//*[@src] | //*[@href]"):
-                value = element.get("src") or element.get("href") or ""
-                marker = "/generatedFilesQuestion/"
-                if marker in value:
-                    result.add(value.split(marker, 1)[1].split("?", 1)[0])
         return tuple(sorted(result))
 
     def _run(self, seed: int, through: LifecycleCheck) -> LifecycleResult | None:
@@ -665,8 +655,12 @@ class QuestionHarness:
             reference_prerequisite = "prepare"
             prepare = self._phase_data("prepare", base)
             prepared_html = self._template(source, prepare)
-            self.backend.process("prepare", prepared_html, prepare)
-            server.invoke("prepare", prepare)
+            try:
+                self.backend.process("prepare", prepared_html, prepare)
+                server.invoke("prepare", prepare)
+            except Exception as exc:
+                exc.add_note(f"{question_html}: seed {seed}, prepare phase")
+                raise
             base.update(
                 params=prepare["params"], correct_answers=prepare["correct_answers"]
             )
@@ -676,25 +670,17 @@ class QuestionHarness:
             reference_prerequisite = None
             show_correct = metadata.get("showCorrectAnswer", True)
             if through == "references":
-                contexts = self._check_references(
+                contexts, rendered_contexts = self._check_references(
                     source,
                     base,
                     server,
                     seed=seed,
                     show_correct=show_correct,
                 )
-                self._check_static_files(
-                    {
-                        panel: contexts[panel]
-                        for panel in ("question", "answer")
-                        if panel in contexts
-                    },
-                    base,
-                    seed,
-                )
                 self._check_dynamic_files(
                     source,
                     contexts,
+                    rendered_contexts,
                     base,
                     server,
                     seed=seed,
@@ -785,16 +771,23 @@ class QuestionHarness:
                     submission=submission,
                 ),
             )
+            try:
+                rendered_submission = self._render(
+                    source,
+                    graded_base,
+                    server,
+                    panel="submission",
+                    show_correct=show_correct,
+                    submission=submission,
+                )
+            except Exception as exc:
+                exc.add_note(f"{question_html}: seed {seed}, submission panel render")
+                raise
             self._check_static_files(
-                {"submission": submission_context}, graded_base, seed
-            )
-            rendered_submission = self._render(
-                source,
+                {"submission": submission_context},
+                {"submission": rendered_submission},
                 graded_base,
-                server,
-                panel="submission",
-                show_correct=show_correct,
-                submission=submission,
+                seed,
             )
             self._check_rendered_references({"submission": rendered_submission}, seed)
 
@@ -808,8 +801,35 @@ class QuestionHarness:
                 show_correct=show_correct,
             )
 
-            rendered_filenames = rendered_dynamic_filenames(
-                rendered_question + (rendered_answer or "") + rendered_submission
+            rendered_filenames = set(
+                introduced_generated_filenames(
+                    self._template(
+                        source,
+                        self._render_data(
+                            base, panel="question", show_correct=show_correct
+                        ),
+                    ),
+                    rendered_question,
+                    base["options"],
+                )
+            )
+            if rendered_answer is not None:
+                rendered_filenames.update(
+                    introduced_generated_filenames(
+                        self._template(
+                            source,
+                            self._render_data(
+                                base, panel="answer", show_correct=show_correct
+                            ),
+                        ),
+                        rendered_answer,
+                        base["options"],
+                    )
+                )
+            rendered_filenames.update(
+                introduced_generated_filenames(
+                    submission_context, rendered_submission, graded_base["options"]
+                )
             )
             prepared_render_html = self._template(source, graded_base)
             filenames = self._dynamic_filenames(prepared_render_html)
