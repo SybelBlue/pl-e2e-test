@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -171,6 +173,106 @@ def test_persistent_runtime_is_materialized_once_at_a_stable_path(
     }
     shutil.rmtree(managed.runtime_path)
     assert repository._runtime_ready_commits(managed.runtime_path.parent) == frozenset()
+
+
+def test_question_schema_is_fetched_once_without_rehydrating_runtime(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "c" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    managed.materialize_runtime()
+
+    schema = managed.materialize_question_schema()
+    assert schema.read_bytes() == b"{}"
+    assert stat.S_IMODE(schema.stat().st_mode) == 0o644
+    shutil.rmtree(managed.cache_path)
+    assert managed.materialize_question_schema() == schema
+    assert git_backend.schema_reads == [(managed.cache_path, source.commit)]
+    assert git_backend.runtime_archives == [(managed.cache_path, source.commit)]
+    assert len(git_backend.fetches) == 1
+
+
+def test_question_schema_failure_names_selected_revision(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "c" * 40)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.schema_failures.add((source.url, source.commit))
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+
+    with pytest.raises(HarnessError, match="Unable to read infoQuestion.json") as exc:
+        managed.materialize_question_schema()
+    assert source.commit in str(exc.value)
+    assert "infoQuestion.json is missing" in str(exc.value)
+
+
+def test_question_schema_uses_authoritative_local_repository(
+    fs_root: Path, git_backend: _StubGitBackend
+) -> None:
+    source = PrairieLearnSource("https://example.test/fork.git", "a" * 40)
+    selected = fs_root / "worktree"
+    git_backend.register_revision(source.url, source.commit, example_files())
+    git_backend.create_repository(selected, source.url, (source.commit,), bare=False)
+    managed = fake_repository(source, git_backend, fs_root / "cache")
+    custom_runtime = fs_root / "custom-runtime"
+
+    schema = managed.materialize_question_schema(selected, runtime_root=custom_runtime)
+    assert schema == custom_runtime / "src/schemas/schemas/infoQuestion.json"
+    assert schema.read_bytes() == b"{}"
+    assert not (managed.runtime_path / "src/schemas/schemas/infoQuestion.json").exists()
+    assert git_backend.schema_reads == [(selected, source.commit)]
+    assert git_backend.fetches == []
+    assert not managed.cache_path.exists()
+
+
+def test_concurrent_schema_requests_share_one_fetch(tmp_path: Path) -> None:
+    source = PrairieLearnSource("https://example.test/upstream.git", "e" * 40)
+    git_backend = _StubGitBackend(schema_delay=0.05)
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = repository.PrairieLearnRepository(
+        source, cache_root=tmp_path / "cache", _git=git_backend
+    )
+    managed.materialize_runtime()
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        paths = list(
+            pool.map(lambda _: managed.materialize_question_schema(), range(4))
+        )
+
+    assert paths == [paths[0]] * 4
+    assert paths[0].read_bytes() == b"{}"
+    assert git_backend.schema_reads == [(managed.cache_path, source.commit)]
+
+
+def test_stalled_schema_fetch_does_not_block_cached_runtime(tmp_path: Path) -> None:
+    started = Event()
+    release = Event()
+
+    class BlockingGit(_StubGitBackend):
+        def read_question_schema(self, repository: Path, commit: str) -> bytes:
+            started.set()
+            if not release.wait(5):
+                raise RuntimeError("timed out waiting for test release")
+            return super().read_question_schema(repository, commit)
+
+    source = PrairieLearnSource("https://example.test/upstream.git", "f" * 40)
+    git_backend = BlockingGit()
+    git_backend.register_revision(source.url, source.commit, example_files())
+    managed = repository.PrairieLearnRepository(
+        source, cache_root=tmp_path / "cache", _git=git_backend
+    )
+    managed.materialize_runtime()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        schema_future = pool.submit(managed.materialize_question_schema)
+        assert started.wait(2)
+        try:
+            runtime_future = pool.submit(managed.materialize_runtime)
+            assert runtime_future.result(timeout=1).python_path.is_dir()
+        finally:
+            release.set()
+        assert schema_future.result(timeout=2).read_bytes() == b"{}"
 
 
 def test_persistent_runtime_reuse_ignores_read_only_bookkeeping(

@@ -36,6 +36,8 @@ class _GitBackend(Protocol):  # noqa: PYI046 - used by repository.py and test do
 
     def archive_runtime(self, repository: Path, commit: str) -> bytes: ...
 
+    def read_question_schema(self, repository: Path, commit: str) -> bytes: ...
+
     def cached_commits(self, repository: Path) -> tuple[str, ...]: ...
 
 
@@ -167,6 +169,19 @@ class _SubprocessGitBackend:
             "elements",
             "python",
         )
+
+    def read_question_schema(self, repository: Path, commit: str) -> bytes:
+        result = _run(
+            [
+                "git",
+                "-C",
+                str(repository),
+                "show",
+                f"{commit}:apps/prairielearn/src/schemas/schemas/infoQuestion.json",
+            ],
+            stdout=subprocess.PIPE,
+        )
+        return result.stdout
 
     def _archive(
         self,

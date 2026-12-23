@@ -26,7 +26,10 @@ class _StubGitBackend:
     fetches: list[tuple[Path, str]] = field(default_factory=list)
     archives: list[tuple[Path, str]] = field(default_factory=list)
     runtime_archives: list[tuple[Path, str]] = field(default_factory=list)
+    schema_reads: list[tuple[Path, str]] = field(default_factory=list)
+    schema_failures: set[tuple[str, str]] = field(default_factory=set)
     archive_delay: float = 0
+    schema_delay: float = 0
     maximum_active_archives: int = 0
     _active_archives: int = 0
     _state_lock: threading.Lock = field(default_factory=threading.Lock)
@@ -85,6 +88,17 @@ class _StubGitBackend:
 
     def archive_runtime(self, repository: Path, commit: str) -> bytes:
         return self._archive_registered(repository, commit, runtime=True)
+
+    def read_question_schema(self, repository: Path, commit: str) -> bytes:
+        url = self.origin_url(repository)
+        self.schema_reads.append((repository, commit))
+        if not self.has_commit(repository, commit):
+            raise _GitError(f"Revision {commit} is missing")
+        if (url, commit) in self.schema_failures:
+            raise _GitError("infoQuestion.json is missing")
+        if self.schema_delay:
+            time.sleep(self.schema_delay)
+        return b"{}"
 
     def _archive_registered(
         self, repository: Path, commit: str, *, runtime: bool

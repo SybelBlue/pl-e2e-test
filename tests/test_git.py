@@ -29,6 +29,9 @@ def create_upstream(root: Path) -> tuple[Path, str]:
     element = upstream / "apps/prairielearn/elements/pl-example"
     element.mkdir(parents=True)
     (element / "info.json").write_text('{"controller":"pl-example.py"}')
+    schema = upstream / "apps/prairielearn/src/schemas/schemas/infoQuestion.json"
+    schema.parent.mkdir(parents=True)
+    schema.write_text('{"type":"object"}')
     git(upstream, "add", ".")
     git(upstream, "commit", "--quiet", "-m", "Add example element")
     return upstream, git(upstream, "rev-parse", "HEAD")
@@ -54,6 +57,7 @@ def test_subprocess_backend_manages_exact_revision(tmp_path: Path) -> None:
     archive = backend.archive_elements(repository, commit)
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
         assert "elements/pl-example/info.json" in contents.getnames()
+    assert backend.read_question_schema(repository, commit) == b'{"type":"object"}'
 
 
 def test_subprocess_backend_hydrates_partial_clone_archives(tmp_path: Path) -> None:
@@ -73,10 +77,12 @@ def test_subprocess_backend_hydrates_partial_clone_archives(tmp_path: Path) -> N
         check=True,
     )
 
-    archive = _SubprocessGitBackend().archive_elements(partial, commit)
+    backend = _SubprocessGitBackend()
+    archive = backend.archive_elements(partial, commit)
 
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:") as contents:
         assert "elements/pl-example/info.json" in contents.getnames()
+    assert backend.read_question_schema(partial, commit) == b'{"type":"object"}'
 
 
 def test_subprocess_backend_reports_missing_revision(tmp_path: Path) -> None:

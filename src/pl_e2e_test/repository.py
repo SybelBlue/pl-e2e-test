@@ -37,6 +37,7 @@ _CACHE_LOCK_TIMEOUT_SECONDS = 120
 _CACHE_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
 _CACHE_KEY = re.compile(r"[0-9a-f]{64}")
 _RUNTIME_SOURCE_FILENAME = ".source.json"
+_QUESTION_SCHEMA_RELATIVE_PATH = Path("src/schemas/schemas/infoQuestion.json")
 _UV_GIT_QUERY_PARAMETERS = frozenset({"branch", "rev", "subdirectory", "tag"})
 _Result = TypeVar("_Result")
 
@@ -284,6 +285,69 @@ class PrairieLearnRepository:
             return self._archive_runtime(repository, destination, managed_cache=True)
 
         return self._use_managed_cache(archive)
+
+    def materialize_question_schema(
+        self,
+        clone_path: str | Path | None = None,
+        *,
+        runtime_root: Path | None = None,
+    ) -> Path:
+        """Cache the selected revision's question schema without rehydrating runtime."""
+
+        root = runtime_root or self.runtime_path
+        destination = root / _QUESTION_SCHEMA_RELATIVE_PATH
+        if destination.is_file():
+            return destination
+        lock_path = root.with_name(f"{root.name}.question-schema.lock")
+        try:
+            root.parent.mkdir(parents=True, exist_ok=True)
+            with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
+                if destination.is_file():
+                    return destination
+                if clone_path is not None:
+                    source_repository = Path(clone_path).resolve()
+                    self._validate_override(source_repository)
+                    schema = self._git.read_question_schema(
+                        source_repository, self.source.commit
+                    )
+                else:
+                    schema = self._use_managed_cache(
+                        lambda source_repository: self._git.read_question_schema(
+                            source_repository, self.source.commit
+                        )
+                    )
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                temporary_path: Path | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        dir=destination.parent,
+                        prefix=f".{destination.name}.",
+                        suffix=".tmp",
+                        delete=False,
+                    ) as temporary:
+                        temporary.write(schema)
+                        temporary_path = Path(temporary.name)
+                    temporary_path.chmod(0o644)
+                    os.replace(temporary_path, destination)
+                finally:
+                    if temporary_path is not None:
+                        temporary_path.unlink(missing_ok=True)
+                return destination
+        except Timeout as exc:
+            raise HarnessError(
+                f"Timed out waiting for PrairieLearn question schema cache "
+                f"{destination}"
+            ) from exc
+        except _GitError as exc:
+            raise HarnessError(
+                f"Unable to read infoQuestion.json from selected PrairieLearn "
+                f"revision {self.source.commit}: {exc}"
+            ) from exc
+        except OSError as exc:
+            raise HarnessError(
+                f"Unable to cache selected PrairieLearn question schema "
+                f"at {destination}: {exc}"
+            ) from exc
 
     def _use_managed_cache(self, operation: Callable[[Path], _Result]) -> _Result:
         repository = self.cache_path

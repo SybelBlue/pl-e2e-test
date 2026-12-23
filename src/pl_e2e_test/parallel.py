@@ -20,6 +20,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, TextColumn
 from rich.text import Text
 
 from ._options import scan_options
+from .errors import HarnessError
 from .fuzz import (
     DIFF_SELECTION_ENV,
     DiffSelection,
@@ -30,6 +31,7 @@ from .fuzz import (
     select_diff,
     serialize_diff_selection,
 )
+from .metadata import ensure_question_schema
 from .reporting import ReportError, merge_reports
 from .runtime import (
     active_runtime,
@@ -149,6 +151,27 @@ def _diff_selection(
     return selection, serialize_diff_selection(selection, base, head, repository_root)
 
 
+def _needs_schema_preflight(
+    command: str,
+    arguments: Sequence[str],
+    pytest_args: Sequence[str],
+    selection: DiffSelection | None,
+) -> bool:
+    try:
+        environment_args = shlex.split(os.environ.get("PYTEST_ADDOPTS", ""))
+    except ValueError:
+        environment_args = []
+    options = [*arguments, *pytest_args, *environment_args]
+    if any(option in {"--collect-only", "--co", "--collectonly"} for option in options):
+        return False
+    if command == "diff":
+        return bool(selection and selection.question_paths)
+    return any(
+        option == "--question-path" or option.startswith("--question-path=")
+        for option in options
+    )
+
+
 def run_parallel(
     arguments: Sequence[str],
     *,
@@ -218,6 +241,12 @@ def run_parallel(
             )
         if bootstrap_status is not None:
             return bootstrap_status
+        if _needs_schema_preflight(command, forwarded, pytest_forwarded, selection):
+            try:
+                ensure_question_schema(root, active_runtime())
+            except HarnessError as exc:
+                ui.error(str(exc))
+                return 4
     if selection is not None and selection.full_run_files:
         log_full_question_run(selection.full_run_files)
     console = ui.out
