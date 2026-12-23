@@ -27,6 +27,7 @@ from .discovery import (
 )
 from .errors import FileReferenceError, HarnessError
 from .expected_errors import ExpectedErrorAudit, ExpectedErrorGroup
+from .metadata import ensure_question_schema
 from .reporting import (
     OUTCOME_SUBTYPE_ATTR,
     SOURCE_LOCATION_ATTR,
@@ -49,6 +50,7 @@ _CONFIG_KEY: pytest.StashKey[HarnessConfig] = pytest.StashKey()
 _REPORTER_KEY: pytest.StashKey[ShardReportRecorder] = pytest.StashKey()
 _EMPTY_SHARD_KEY: pytest.StashKey[bool] = pytest.StashKey()
 _EXPECTED_ERROR_AUDIT_KEY: pytest.StashKey[ExpectedErrorAudit] = pytest.StashKey()
+_INSTALLED_TEST_PATH = Path(__file__).with_name("question_tests.py").resolve()
 _active_recorder: ShardReportRecorder | None = None
 
 
@@ -539,6 +541,18 @@ def _missing_expected_error_report(group: ExpectedErrorGroup) -> pytest.TestRepo
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtestloop(session: pytest.Session) -> Generator[None, object, object]:
+    if (
+        not session.config.getoption("collectonly")
+        and session.config.getoption("question_path")
+        and any(
+            getattr(item, "path", None) == _INSTALLED_TEST_PATH
+            for item in session.items
+        )
+    ):
+        try:
+            ensure_question_schema(_course_root(session.config), _active_runtime())
+        except HarnessError as exc:
+            raise pytest.UsageError(str(exc)) from exc
     result = yield
     shard = cast(Shard | None, session.config.getoption("shard"))
     if shard is not None or session.testsfailed:

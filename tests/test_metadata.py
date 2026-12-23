@@ -85,3 +85,61 @@ def test_missing_question_schema_has_actionable_error(
     ) as exc:
         validate_question_metadata(info_path, tmp_path)
     assert ".prairielearn/schemas/infoQuestion.json" in str(exc.value)
+
+
+def test_broken_course_schema_link_does_not_use_runtime_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime_root = tmp_path / "runtime"
+    fallback = runtime_root / "src/schemas/schemas/infoQuestion.json"
+    fallback.parent.mkdir(parents=True)
+    fallback.write_text("{}")
+    context = RuntimeContext(
+        PrairieLearnIdentity("https://example.test/pl.git", "latest", "a" * 40),
+        runtime_root,
+        None,
+    )
+    monkeypatch.setattr(metadata, "active_runtime", lambda: context)
+    course_schema = tmp_path / ".prairielearn/schemas/infoQuestion.json"
+    course_schema.parent.mkdir(parents=True)
+    course_schema.symlink_to("missing.json")
+    info_path = tmp_path / "info.json"
+    info_path.write_text('{"type":"v3"}')
+
+    metadata.ensure_question_schema(tmp_path, context)
+    with pytest.raises(HarnessError, match="invalid JSON") as exc:
+        validate_question_metadata(info_path, tmp_path)
+    assert str(course_schema) in str(exc.value)
+
+
+def test_schema_is_materialized_into_active_runtime_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runtime_root = tmp_path / "hand-set-runtime"
+    context = RuntimeContext(
+        PrairieLearnIdentity("https://example.test/pl.git", "latest", "a" * 40),
+        runtime_root,
+        None,
+    )
+    monkeypatch.setattr(metadata, "active_runtime", lambda: context)
+
+    class CapturingRepository:
+        def __init__(self, source: object) -> None:
+            del source
+
+        def materialize_question_schema(
+            self, clone_path: Path | None = None, *, runtime_root: Path | None = None
+        ) -> Path:
+            assert clone_path is None
+            assert runtime_root == context.root
+            schema = context.question_schema_path
+            schema.parent.mkdir(parents=True)
+            schema.write_text("{}")
+            return schema
+
+    monkeypatch.setattr(metadata, "PrairieLearnRepository", CapturingRepository)
+    metadata.ensure_question_schema(tmp_path, context)
+    info_path = tmp_path / "info.json"
+    info_path.write_text('{"type":"v3"}')
+
+    assert validate_question_metadata(info_path, tmp_path) == {"type": "v3"}

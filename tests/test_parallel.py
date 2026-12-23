@@ -15,6 +15,7 @@ import pytest
 from rich.console import Console
 
 from pl_e2e_test import parallel, run_parallel
+from pl_e2e_test.errors import HarnessError
 from pl_e2e_test.reporting import write_empty_shard_report
 from pl_e2e_test.runtime import PrairieLearnIdentity
 from pl_e2e_test.sharding import parse_shard
@@ -23,6 +24,41 @@ from pl_e2e_test.ui import CliContext
 TEST_IDENTITY = PrairieLearnIdentity(
     "https://example.test/PrairieLearn.git", "exact", "a" * 40
 )
+
+
+def test_schema_preflight_covers_pytest_options_and_skips_collection_only(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert parallel._needs_schema_preflight(
+        "run", [], ["--question-path", "questions"], None
+    )
+    monkeypatch.setenv("PYTEST_ADDOPTS", "--question-path questions")
+    assert parallel._needs_schema_preflight("run", [], [], None)
+    assert not parallel._needs_schema_preflight("run", [], ["--collect-only"], None)
+
+
+def test_schema_failure_stops_parallel_run_before_shards(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(parallel, "bootstrap_command", lambda *args, **kwargs: None)
+
+    def fail_schema(*args: object) -> None:
+        del args
+        raise HarnessError("selected schema unavailable")
+
+    monkeypatch.setattr(parallel, "ensure_question_schema", fail_schema)
+    monkeypatch.setattr(
+        parallel.subprocess,
+        "Popen",
+        lambda *args, **kwargs: pytest.fail("shards should not be started"),
+    )
+
+    assert run_parallel(["--question-path", "questions"], course_root=tmp_path) == 4
+    error = capsys.readouterr().err
+    assert error.count("selected schema unavailable") == 1
+    assert "merge shard reports" not in error
 
 
 @pytest.fixture(autouse=True)

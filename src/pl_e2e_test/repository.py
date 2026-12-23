@@ -286,15 +286,21 @@ class PrairieLearnRepository:
 
         return self._use_managed_cache(archive)
 
-    def materialize_question_schema(self, clone_path: str | Path | None = None) -> Path:
+    def materialize_question_schema(
+        self,
+        clone_path: str | Path | None = None,
+        *,
+        runtime_root: Path | None = None,
+    ) -> Path:
         """Cache the selected revision's question schema without rehydrating runtime."""
 
-        destination = self.runtime_path / _QUESTION_SCHEMA_RELATIVE_PATH
+        root = runtime_root or self.runtime_path
+        destination = root / _QUESTION_SCHEMA_RELATIVE_PATH
         if destination.is_file():
             return destination
-        lock_path = self.runtime_path.with_name(f"{self.source.commit.lower()}.lock")
+        lock_path = root.with_name(f"{root.name}.question-schema.lock")
         try:
-            self.runtime_path.parent.mkdir(parents=True, exist_ok=True)
+            root.parent.mkdir(parents=True, exist_ok=True)
             with self._lock_factory(lock_path, _CACHE_LOCK_TIMEOUT_SECONDS):
                 if destination.is_file():
                     return destination
@@ -321,6 +327,7 @@ class PrairieLearnRepository:
                     ) as temporary:
                         temporary.write(schema)
                         temporary_path = Path(temporary.name)
+                    temporary_path.chmod(0o644)
                     os.replace(temporary_path, destination)
                 finally:
                     if temporary_path is not None:
