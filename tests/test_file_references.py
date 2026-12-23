@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import warnings
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import quote
@@ -12,9 +14,8 @@ from prairielearn_e2e.contract import Phase
 from prairielearn_e2e.errors import FileReferenceError, HarnessError
 from prairielearn_e2e.file_references import (
     generated_filename,
-    introduced_file_urls,
-    introduced_generated_filenames,
-    introduced_static_files,
+    rendered_generated_filenames,
+    rendered_static_files,
 )
 from prairielearn_e2e.harness import ReferencePrerequisiteError
 
@@ -42,25 +43,28 @@ def test_rendered_urls_follow_the_selected_runtime(tmp_path: Path) -> None:
         + '<a href="/clientFilesCourse/data.csv?download=1">Download</a>'
     )
 
-    assert introduced_file_urls(expanded, rendered) == (
-        "/generatedFilesQuestion/plot%20one.png",
-        "/clientFilesQuestion/diagram.png",
-        "/clientFilesCourse/data.csv?download=1",
-    )
-    assert introduced_generated_filenames(expanded, rendered, options) == (
+    assert rendered_generated_filenames(rendered, options) == (
+        "literal.png",
         "plot one.png",
     )
     assert {
-        (ref.url, ref.path)
-        for ref in introduced_static_files(expanded, rendered, options)
+        (ref.url, ref.path, ref.root)
+        for ref in rendered_static_files(rendered, options)
     } == {
+        (
+            "/clientFilesQuestion/literal.png",
+            tmp_path / "clientFilesQuestion/literal.png",
+            tmp_path / "clientFilesQuestion",
+        ),
         (
             "/clientFilesQuestion/diagram.png",
             tmp_path / "clientFilesQuestion/diagram.png",
+            tmp_path / "clientFilesQuestion",
         ),
         (
             "/clientFilesCourse/data.csv?download=1",
             tmp_path / "clientFilesCourse/data.csv",
+            tmp_path / "clientFilesCourse",
         ),
     }
 
@@ -75,8 +79,8 @@ def test_rendered_dynamic_urls_decode_names_and_ignore_malformed_urls() -> None:
         '<a href="http://[your-server]/generatedFilesQuestion/bad.png"></a>'
     )
     assert set(
-        introduced_generated_filenames(
-            "", html, {"client_files_question_dynamic_url": "/generatedFilesQuestion"}
+        rendered_generated_filenames(
+            html, {"client_files_question_dynamic_url": "/generatedFilesQuestion"}
         )
     ) == {"space name.png", "submission/2/chart.svg"}
     assert (
@@ -87,13 +91,47 @@ def test_rendered_dynamic_urls_decode_names_and_ignore_malformed_urls() -> None:
     )
 
 
-def test_literal_generated_url_is_excluded_even_when_rendered_twice() -> None:
+def test_literal_generated_url_is_checked_each_time_it_is_rendered() -> None:
     options = {"client_files_question_dynamic_url": "/generatedFilesQuestion"}
     expanded = '<img src="/generatedFilesQuestion/literal.png">'
     rendered = expanded + expanded
-    assert introduced_generated_filenames(expanded, rendered, options) == (
-        "literal.png",
+    assert rendered_generated_filenames(rendered, options) == ("literal.png",) * 2
+
+
+def test_only_browser_url_attributes_are_checked(tmp_path: Path) -> None:
+    html = (
+        '<div data-base="/generatedFilesQuestion" '
+        'data-static-base="/clientFilesQuestion/" '
+        'data-options=\'{"src":"/generatedFilesQuestion/json.png"}\' '
+        'style="background-image:url(/generatedFilesQuestion/bg.png)" '
+        "data-popover='<img src=\"/generatedFilesQuestion/popover.png\">'></div>"
+        '<img srcset="/clientFilesQuestion/a.png 1x, /clientFilesQuestion/b.png 2x">'
+        '<img src=" /generatedFilesQuestion/real.png \t">'
+        '<object data="/clientFilesQuestion/object.pdf "></object>'
+        '<a href="/clientFilesQuestion/">Files</a>'
     )
+    options = {
+        "client_files_question_dynamic_url": "/generatedFilesQuestion",
+        "client_files_question_url": "/clientFilesQuestion",
+        "client_files_question_path": str(tmp_path / "clientFilesQuestion"),
+        "client_files_course_url": "/clientFilesCourse",
+        "client_files_course_path": str(tmp_path / "clientFilesCourse"),
+    }
+    assert rendered_generated_filenames(html, options) == ("real.png",)
+    assert [
+        (ref.url, ref.path.name) for ref in rendered_static_files(html, options)
+    ] == [("/clientFilesQuestion/object.pdf", "object.pdf")]
+
+
+def test_external_urls_do_not_resolve_as_generated_files() -> None:
+    prefix = "/generatedFilesQuestion"
+    assert (
+        generated_filename(
+            "https://other.example/pl/generatedFilesQuestion/z.png", prefix
+        )
+        is None
+    )
+    assert generated_filename("/pl/generatedFilesQuestion/z.png", prefix) is None
 
 
 class FileBackend:
@@ -396,6 +434,36 @@ def test_dynamic_file_inside_template_is_checked(tmp_path: Path) -> None:
         harness.run_references(0)
 
 
+def test_template_generated_file_does_not_trigger_sentinel_warning(
+    tmp_path: Path,
+) -> None:
+    class TemplateBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                return '<img src="/generatedFilesQuestion/plot.png">', set()
+            return super().process(phase, html, data)
+
+    backend = TemplateBackend()
+    backend.elements["pl-template"] = _core("pl-template")
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-template file-name="plot.html" directory="question"/>',
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        "def file(data):\n    return b'plot data'\n",
+        backend,
+    )
+    (harness.question.directory / "plot.html").write_text(
+        '<pl-figure type="dynamic" file-name="plot.png"/>', encoding="utf-8"
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        harness.run_grade(0)
+
+
 def test_submission_dynamic_file_inside_template_is_checked(tmp_path: Path) -> None:
     class TemplateBackend(FileBackend):
         def process(
@@ -462,6 +530,17 @@ def test_dynamic_figure_requires_data_for_each_seed(tmp_path: Path) -> None:
     assert "seed 1" in str(error.value)
     assert "question" in str(error.value)
     assert backend.phases.count("file") == 2
+
+
+def test_hidden_literal_cannot_cancel_rendered_dynamic_file(tmp_path: Path) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        '<pl-answer-panel><img src="/generatedFilesQuestion/plot.png">'
+        '</pl-answer-panel><pl-figure type="dynamic" file-name="plot.png"/>',
+        "",
+    )
+    with pytest.raises(FileReferenceError, match="plot.png"):
+        harness.run_references(0)
 
 
 @pytest.mark.parametrize(
@@ -652,7 +731,9 @@ def test_malformed_link_does_not_fail_grade_without_dynamic_files(
     harness.run_grade(0)
 
 
-def test_literal_generated_url_does_not_require_file_data(tmp_path: Path) -> None:
+def test_literal_generated_url_requires_file_data_and_hook_errors_fail(
+    tmp_path: Path,
+) -> None:
     class UrlBackend(FileBackend):
         def process(
             self, phase: Phase, html: str, data: dict[str, Any]
@@ -663,7 +744,7 @@ def test_literal_generated_url_does_not_require_file_data(tmp_path: Path) -> Non
 
     harness, _ = _harness(
         tmp_path,
-        '<img src="/generatedFilesQuestion/my%20plot.png">',
+        '<img src="{{options.client_files_question_dynamic_url}}/my%20plot.png">',
         "def test(data):\n"
         "    data['raw_submitted_answers']['x'] = 'good'\n"
         "    data['partial_scores']['x'] = {'score': 1}\n"
@@ -671,8 +752,87 @@ def test_literal_generated_url_does_not_require_file_data(tmp_path: Path) -> Non
         "    raise RuntimeError('file hook failed')\n",
         UrlBackend(),
     )
-    with pytest.warns(UserWarning, match="unreferenced file\\(data\\) probe failed"):
+    with pytest.raises(RuntimeError, match="file hook failed"):
+        harness.run_references(0)
+    with pytest.raises(RuntimeError, match="file hook failed"):
         harness.run_grade(0)
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p>Question</p>",
+        (
+            '<pl-answer-panel><pl-figure type="dynamic" '
+            'file-name="unused.png"/></pl-answer-panel>'
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("file_hook", "message"),
+    [
+        ("print('surprise')", "unexpected console output"),
+        ("return {'bad': 'data'}", "unsupported value"),
+        ("data['params']['changed'] = True", "illegally modified"),
+    ],
+)
+def test_unreferenced_file_probe_preserves_harness_errors(
+    tmp_path: Path, html: str, file_hook: str, message: str
+) -> None:
+    harness, _ = _harness(
+        tmp_path,
+        html,
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n"
+        f"def file(data):\n    {file_hook}\n",
+    )
+    harness.question.info_path.write_text(
+        '{"type":"v3","showCorrectAnswer":false}', encoding="utf-8"
+    )
+    with pytest.raises(HarnessError, match=message):
+        harness.run_grade(0)
+
+
+@pytest.mark.parametrize("filename", ["../server.py", "//etc/hosts"])
+def test_static_file_cannot_escape_client_directory(
+    tmp_path: Path, filename: str
+) -> None:
+    harness, _ = _harness(tmp_path, f'<pl-figure file-name="{filename}"/>', "")
+    with pytest.raises(HarnessError, match="missing rendered static files"):
+        harness.run_references(0)
+
+
+def test_skipping_references_also_skips_submission_reference_checks(
+    tmp_path: Path,
+) -> None:
+    class SubmissionBackend(FileBackend):
+        def process(
+            self, phase: Phase, html: str, data: dict[str, Any]
+        ) -> tuple[str | None, set[str]]:
+            if phase == "render":
+                return (
+                    (
+                        '<x-widget><img src="/clientFilesQuestion/missing.png">'
+                        '<img src="/generatedFilesQuestion/missing.png"></x-widget>'
+                    ),
+                    set(),
+                )
+            return super().process(phase, html, data)
+
+    harness, _ = _harness(
+        tmp_path,
+        "<p>Question</p>",
+        "def test(data):\n"
+        "    data['raw_submitted_answers']['x'] = 'good'\n"
+        "    data['partial_scores']['x'] = {'score': 1}\n",
+        SubmissionBackend(),
+    )
+    (harness.question.directory / ".question-e2e.json").write_text(
+        json.dumps({"skip_methods": {"references": "browser only"}}),
+        encoding="utf-8",
+    )
+    harness.run_grade(0)
 
 
 def test_submission_file_requires_data_after_grading(tmp_path: Path) -> None:
